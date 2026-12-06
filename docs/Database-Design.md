@@ -3,11 +3,11 @@
 **Status** · Finalized and Proposed for MVP
 **Database** · Microsoft SQL Server  
 **Data access** · ASP.NET Core API and Entity Framework Core  
-**Related document** · [System Design](<System Design.md>)
+**Related document** · [System Design](System-Design.md)
 
 ## 1. Overview
 
-`Users` stores both employee and manager accounts. Role assignments determine who can review registrations, review edits, and view author identities. ASP.NET Core Identity manages authentication and credentials. Configure its Entity Framework Core mapping to use the SQL table name `Users` for the user entity.
+`Users` stores both employee and manager accounts. Role assignments determine who can review registrations, directly edit other users' cases, review employee proposals, and view author identities. ASP.NET Core Identity manages authentication and credentials. Configure its Entity Framework Core mapping to use the SQL table name `Users` for the user entity.
 
 `Cases` gives each case a permanent ID. `CaseRevisions` stores the documentation from the case form. The case's current published revision determines which version employees see when they open it.
 
@@ -39,7 +39,8 @@ erDiagram
     CaseRevisions ||--o| CaseEditRequests : "is proposed by"
     Users ||--o{ CaseEditRequests : "requests"
     Users o|--o{ CaseEditRequests : "reviews"
-    CaseEditRequests ||--o| Notifications : "produces decision alert"
+    CaseEditRequests o|--o| Notifications : "produces decision alert"
+    CaseRevisions o|--o{ Notifications : "references manager update"
     Users ||--o{ Notifications : "receives"
 ```
 
@@ -142,7 +143,7 @@ Employees enter at least one keyword. The API trims and normalizes terms before 
 
 ## 5. Edit requests and publication
 
-A revision holds the proposed documentation. An edit request records who proposed it and how the manager decided.
+An employee proposing an edit to another user's case creates an unpublished revision. An edit request records who proposed it and how the manager decided. An original author or active manager may instead directly publish a new revision; a manager does not require another manager's approval. Direct edits preserve the original `AuthorUserId` and previous snapshots, and record the editor in `SubmittedByUserId`.
 
 | `CaseEditRequests` column | Purpose |
 |---|---|
@@ -164,12 +165,26 @@ The manager queue queries pending `CaseEditRequests`. **Review request** loads `
 | `Notifications` column | Purpose |
 |---|---|
 | `NotificationId` | PK. |
-| `RecipientUserId` | FK to `Users.Id`. Must match the edit requester. |
-| `EditRequestId` | FK to `CaseEditRequests`. Unique to prevent duplicate decision notifications. |
-| `CreatedAtUtc` | When the decision notification was created. |
+| `RecipientUserId` | Required FK to `Users.Id`. The edit requester for a decision; the original case owner for a direct manager update. |
+| `Type` | Required `nvarchar(50)`. `EditRequestApproved`, `EditRequestRejected`, or `CaseUpdatedByManager`. |
+| `EditRequestId` | Nullable int FK to `CaseEditRequests.EditRequestId`. Required for decision types only. |
+| `RevisionId` | Nullable int FK to `CaseRevisions.RevisionId`. Required for manager-update notifications only; identifies the newly published revision. |
+| `CreatedAtUtc` | Required UTC timestamp when the notification was created. |
 | `ReadAtUtc` | Optional timestamp set when the recipient marks it as read. |
 
-Use the stored request status and `DecisionNote` to display the outcome and rejection feedback inside the notification. Index the recipient and creation time for inbox queries. Only the recipient can retrieve or mark the notification as read. The API requires a nonblank rejection note, and a database check enforces the same invariant for rejected requests. Write the decision, notification, audit event, and any publication change in one transaction. A rejected proposal remains unpublished.
+The SQL Server check constraint `CK_Notifications_TypeReference` enforces the following combinations:
+
+| Type | EditRequestId | RevisionId |
+|---|---|---|
+| `EditRequestApproved` | NOT NULL | NULL |
+| `EditRequestRejected` | NOT NULL | NULL |
+| `CaseUpdatedByManager` | NULL | NOT NULL |
+
+Use a filtered unique index on `EditRequestId` (`WHERE [EditRequestId] IS NOT NULL`) to enforce at most one decision notification per edit request while permitting multiple manager-update notifications. Index `RevisionId` for its FK and (`RecipientUserId`, `CreatedAtUtc`) for inbox queries. All three notification FKs restrict deletion. The API enforces that the recipient and type match the actual decision or manager update; the check constraint alone cannot enforce cross-table business rules.
+
+Use the stored request status and `DecisionNote` to display the outcome and rejection feedback. Manager-update messages are generated from the type and associated published revision and use a generic manager label. Only the recipient can retrieve or mark a notification as read. The API requires a nonblank rejection note, and a database check enforces the same invariant for rejected requests. Write the decision, notification, audit event, and any publication change in one transaction. A rejected proposal remains unpublished.
+
+For a direct manager edit of another user's case, publish the revision, copy retained attachments, update the current pointer, insert the `CaseUpdatedByManager` audit event, and insert the owner notification in one transaction. The notification references the new revision, not an edit request. Own-case edits and failed updates create no manager-update notification.
 
 ### Walkthrough 
 
@@ -179,6 +194,7 @@ Use the stored request status and `DecisionNote` to display the outcome and reje
 | Hala updates her own solution | The case points to a newly published version 2. | Version 2. Version 1 remains in history. |
 | A colleague proposes a clearer SQL explanation | A pending request links version 2 as the base to a new revision containing the proposed documentation. | Version 2 |
 | A manager approves while version 2 is still current | The proposal becomes published version 3. The current pointer, review decision, notification, and audit event are written in one transaction. | Version 3 |
+| A manager directly corrects the case | A new version 4 records the manager as submitter, preserves the original owner, and creates a manager-update audit event and owner notification referencing version 4. | Version 4; the owner receives a private notification. |
 
 Rejection records the feedback, notifies the requester, preserves the proposed revision for authorized review and leaves the published version available. If the published version changes while a request is pending, the API blocks approval. The requester can submit an updated proposal based on the current version.
 
@@ -187,7 +203,7 @@ Rejection records the feedback, notifies the requester, preserves the proposed r
 - Enforce same-case references for the current, base, and proposed revisions using composite FKs to the alternate key (`CaseId`, `RevisionId`).
 - Use a filtered unique index on (`CaseId`, `PublishedVersionNumber`) for rows with a published version number.
 - Preserve the submitted content, keywords, related links, and attachment associations as a snapshot. Publication updates the revision's publication fields.
-- Conditionally update the edit request only if its status is still Pending. If the update affects zero rows, roll back the decision transaction. Approval also checks the base revision and uses the case’s `RowVersion` to protect publication. Direct author edits use the same case concurrency protection.
+- Conditionally update the edit request only if its status is still Pending. If the update affects zero rows, roll back the decision transaction. Approval also checks the base revision and uses the case’s `RowVersion` to protect publication. Direct edits by owners and managers compare the submitted base revision with the current revision and use the same case concurrency protection. A manager's direct edit can make pending proposals stale; approval must be blocked until an updated proposal is submitted.
 - Read current case content through `CurrentPublishedRevisionId`. Search only current published revisions. Published history includes earlier published versions.
 - Restrict deletes where user, case, and revision references preserve history. Store timestamps in UTC.
 
@@ -203,19 +219,22 @@ Case and search responses return attachment metadata. When an employee opens a c
 
 ### Author anonymity
 
-The API checks `AuthorUserId` to determine whether the employee owns the case and can edit it directly. Employee responses for someone else's case omit author and contributor names, emails, and user IDs. The rule applies to case lists, search, published history, and attachment metadata. Employees can see whether they own a case. Authorized managers can access identities for review and auditing.
+The API checks `AuthorUserId` to determine ownership. Direct editing is permitted to the original owner or an active manager; employees cannot directly edit another user's case. Employee case responses omit author and contributor names, emails, and user IDs, including when a manager contributed a revision. The rule applies to case lists, search, published history, and attachment metadata. Employees can see whether they own a case. Authorized managers can access identities for review and auditing.
 
 ### Audit logs
 
 `AuditLogs` stores `AuditLogId` (PK), optional `ActorUserId` (FK to `Users.Id`), `Action`, `TargetType`, `TargetId`, `Outcome`, `OccurredAtUtc`, and optional safe metadata. `TargetType` and `TargetId` identify the affected record.
 
-Audit registrations, account decisions, deactivations, case publications, edit proposals, reviews, and relevant administrative changes. Restrict audit access to authorized managers. Exclude credentials, tokens, and file contents from audit metadata.
+Audit registrations, account decisions, deactivations, case publications, edit proposals, reviews, and relevant administrative changes. Use `CaseUpdated` for own-case edits and `CaseUpdatedByManager` for a manager's direct edit of another user's case. Restrict audit access to authorized managers. Exclude credentials, tokens, and file contents from audit metadata.
 
 ## 7. MVP verification
 
 - [ ] A pending account has no protected access. An active manager can approve or reject its registration.
 - [ ] A deactivated account loses protected access while its history remains available to authorized users.
-- [ ] Publishing a case creates version 1. A direct author edit creates a new published version and preserves the earlier one.
+- [ ] Publishing a case creates version 1. A direct author or manager edit creates a new published version and preserves the earlier one.
+- [ ] A manager's edit of another user's case preserves `AuthorUserId`, records the manager as revision submitter, and creates an audit event and owner notification atomically.
+- [ ] Notification type/reference constraints and the filtered unique edit-request index prevent invalid references and duplicate decision notifications.
+- [ ] Own-case edits and failed edits create no manager-update notification.
 - [ ] Pending and rejected proposals stay out of normal search and published history.
 - [ ] Approval publishes a proposal only when its base remains current.
 - [ ] A request can be decided once. Rejection requires feedback, and the notification is private to the requester and displays that feedback.

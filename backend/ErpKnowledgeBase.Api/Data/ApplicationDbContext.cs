@@ -318,27 +318,90 @@ public class ApplicationDbContext : IdentityDbContext<User>
             entity.HasIndex(e => new { e.Status, e.SubmittedAtUtc });
         });
 
+
         // ---------------------------------------------------------------------
-        // NOTIFICATIONS: private outcome notification for each edit request.
+        // NOTIFICATIONS: private edit request decisions
+        // and manager case update notifications.
         // ---------------------------------------------------------------------
+
         builder.Entity<Notification>(entity =>
         {
-            entity.ToTable("Notifications");
+            entity.ToTable("Notifications", table =>
+            {
+                table.HasCheckConstraint(
+                    "CK_Notifications_TypeReference",
+                    @"(
+                (
+                    [Type] IN (
+                        'EditRequestApproved',
+                        'EditRequestRejected'
+                    )
+                    AND [EditRequestId] IS NOT NULL
+                    AND [RevisionId] IS NULL
+                )
+                OR
+                (
+                    [Type] = 'CaseUpdatedByManager'
+                    AND [EditRequestId] IS NULL
+                    AND [RevisionId] IS NOT NULL
+                )
+            )");
+            });
+
             entity.HasKey(n => n.NotificationId);
+
+
+            // Store enum values as readable strings.
+
+            entity.Property(n => n.Type)
+                .HasConversion<string>()
+                .HasMaxLength(50)
+                .IsRequired();
+
+
+            // Notification recipient.
 
             entity.HasOne(n => n.Recipient)
                 .WithMany()
                 .HasForeignKey(n => n.RecipientUserId)
                 .OnDelete(DeleteBehavior.Restrict);
 
-            // One-to-one relationship also makes EditRequestId unique.
+
+            // Optional one-to-one edit request relationship.
+
             entity.HasOne(n => n.EditRequest)
                 .WithOne(e => e.Notification)
-                .HasForeignKey<Notification>(n => n.EditRequestId)
+                .HasForeignKey<Notification>(
+                    n => n.EditRequestId)
+                .IsRequired(false)
                 .OnDelete(DeleteBehavior.Restrict);
 
-            entity.HasIndex(n => new { n.RecipientUserId, n.CreatedAtUtc });
+
+            // Optional published revision relationship.
+
+            entity.HasOne(n => n.Revision)
+                .WithMany()
+                .HasForeignKey(n => n.RevisionId)
+                .IsRequired(false)
+                .OnDelete(DeleteBehavior.Restrict);
+
+
+            // Only one decision notification per edit request.
+
+            entity.HasIndex(n => n.EditRequestId)
+                .IsUnique()
+                .HasFilter("[EditRequestId] IS NOT NULL");
+
+
+            // Supports retrieving a user's notifications.
+
+            entity.HasIndex(n => new
+            {
+                n.RecipientUserId,
+                n.CreatedAtUtc
+            });
         });
+
 
         // ---------------------------------------------------------------------
         // ATTACHMENTS: file content stored in SQL Server with revision metadata.

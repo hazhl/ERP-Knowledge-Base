@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using ErpKnowledgeBase.Api.Enums;
 
 namespace ErpKnowledgeBase.Api.Controllers;
 
@@ -647,6 +648,393 @@ public class CasesController : ControllerBase
 
         return Ok(result);
     }
+
+
+    // =====================================================
+    // PUT /api/cases/{id}
+    // =====================================================
+
+    /// <summary>
+    /// Updates an owned case by publishing a new revision.
+    /// Previous revisions remain unchanged.
+    /// </summary>
+    [HttpPut("{id:int}")]
+    public async Task<IActionResult> UpdateCase(
+        int id,
+        [FromBody] UpdateCaseRequestDto request)
+    {
+        // 1. Validate the case ID.
+
+        if (id <= 0)
+        {
+            return BadRequest(new
+            {
+                Message = "Invalid case ID."
+            });
+        }
+
+        // 2. Identify the authenticated user.
+
+        var userId = _userManager.GetUserId(User);
+
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return Unauthorized();
+        }
+
+        // 3. Start the database transaction.
+
+        await using var transaction =
+            await _dbContext.Database.BeginTransactionAsync(
+                IsolationLevel.Serializable);
+
+        try
+        {
+            // 4. Retrieve the existing published case.
+            // Tracking is required for RowVersion protection.
+
+            var existingCase = await _dbContext.Cases
+                .Include(c => c.CurrentPublishedRevision)
+                .FirstOrDefaultAsync(c =>
+                    c.CaseId == id &&
+                    c.CurrentPublishedRevisionId != null &&
+                    c.CurrentPublishedRevision!
+                        .PublishedVersionNumber != null &&
+                    c.CurrentPublishedRevision!
+                        .PublishedAtUtc != null);
+
+            if (existingCase == null)
+            {
+                return NotFound(new
+                {
+                    Message = "Published case not found."
+                });
+            }
+
+            // 5. Verify case ownership.
+
+            var isOwner = existingCase.AuthorUserId == userId;
+
+            var isManager = User.IsInRole("Manager");
+
+            var isManagerEdit = isManager && !isOwner;
+
+            if (!isOwner && !isManager)
+            {
+                return StatusCode(
+                    StatusCodes.Status403Forbidden,
+                    new
+                    {
+                        Message =
+                            "You can only directly edit your own cases. " +
+                            "To edit another employee's case, submit an edit request."
+                    });
+            }
+            var currentRevision =
+                existingCase.CurrentPublishedRevision!;
+
+            // 6. Reject outdated edits.
+
+            if (request.BaseRevisionId !=
+                currentRevision.RevisionId)
+            {
+                return Conflict(new
+                {
+                    Message = "This case has been updated. Reload the latest revision before editing again.",
+
+                    CurrentRevisionId =
+                        currentRevision.RevisionId,
+
+                    CurrentVersionNumber =
+                        currentRevision.PublishedVersionNumber
+                });
+            }
+
+            // 7. Validate the selected module.
+
+            var moduleExists = await _dbContext.Modules
+                .AnyAsync(m =>
+                    m.ModuleId == request.ModuleId &&
+                    m.IsActive);
+
+            if (!moduleExists)
+            {
+                return BadRequest(new
+                {
+                    Message = "The selected module does not exist or is inactive."
+                });
+            }
+
+            // 8. Validate related cases.
+
+            var relatedCaseIds =
+                request.RelatedCaseIds ?? new List<int>();
+
+            if (relatedCaseIds.Contains(id))
+            {
+                return BadRequest(new
+                {
+                    Message = "A case cannot reference itself as a related case."
+                });
+            }
+
+            if (relatedCaseIds.Count > 0)
+            {
+                var validRelatedCasesCount =
+                    await _dbContext.Cases.CountAsync(c =>
+                        relatedCaseIds.Contains(c.CaseId) &&
+                        c.CurrentPublishedRevisionId != null &&
+                        c.CurrentPublishedRevision!
+                            .PublishedVersionNumber != null &&
+                        c.CurrentPublishedRevision!
+                            .PublishedAtUtc != null);
+
+                if (validRelatedCasesCount !=
+                    relatedCaseIds.Count)
+                {
+                    return BadRequest(new
+                    {
+                        Message = "One or more related cases do not exist or are not published."
+                    });
+                }
+            }
+
+            var now = DateTime.UtcNow;
+
+            var nextVersionNumber =
+                currentRevision.PublishedVersionNumber!.Value + 1;
+
+            // 9. Create a new revision.
+            // Do not modify the previous revision.
+
+            var newRevision = new CaseRevision
+            {
+                CaseId = existingCase.CaseId,
+
+                SubmittedByUserId = userId,
+                SubmittedAtUtc = now,
+
+                PublishedVersionNumber = nextVersionNumber,
+                PublishedAtUtc = now,
+
+                Title = request.Title.Trim(),
+
+                ModuleId = request.ModuleId,
+
+                ProblemDescription =
+                    request.ProblemDescription.Trim(),
+
+                TroubleshootingSteps =
+                    request.TroubleshootingSteps.Trim(),
+
+                Solution =
+                    request.Solution.Trim(),
+
+                VerificationSteps =
+                    request.VerificationSteps.Trim(),
+
+                ErrorMessage =
+                    NormalizeOptionalText(request.ErrorMessage),
+
+                RootCause =
+                    NormalizeOptionalText(request.RootCause),
+
+                SqlScript =
+                    NormalizeOptionalText(request.SqlScript),
+
+                CodeExplanation =
+                    NormalizeOptionalText(request.CodeExplanation),
+
+                ErpVersion =
+                    NormalizeOptionalText(request.ErpVersion),
+
+                WarningsAndRisks =
+                    NormalizeOptionalText(request.WarningsAndRisks)
+            };
+
+            // 10. Save the updated keywords.
+
+            foreach (var keyword in request.Keywords)
+            {
+                var displayKeyword = keyword.Trim();
+
+                newRevision.Keywords.Add(
+                    new CaseRevisionKeyword
+                    {
+                        DisplayKeyword = displayKeyword,
+
+                        NormalizedKeyword =
+                            displayKeyword.ToUpperInvariant()
+                    });
+            }
+
+            // 11. Save the updated related cases.
+
+            foreach (var relatedCaseId in relatedCaseIds)
+            {
+                newRevision.RelatedCases.Add(
+                    new CaseRevisionRelatedCase
+                    {
+                        RelatedCaseId = relatedCaseId
+                    });
+            }
+
+            // 12. Insert the new revision.
+
+            _dbContext.CaseRevisions.Add(newRevision);
+
+            await _dbContext.SaveChangesAsync();
+
+            // 13. Preserve attachments from the previous revision.
+            // Copy directly inside SQL Server.
+
+            await _dbContext.Database.ExecuteSqlInterpolatedAsync(
+                $@"
+            INSERT INTO Attachments
+            (
+                RevisionId,
+                FileContent,
+                DisplayFileName,
+                ContentType,
+                SizeBytes,
+                UploadedByUserId,
+                UploadedAtUtc,
+                Checksum
+            )
+            SELECT
+                {newRevision.RevisionId},
+                FileContent,
+                DisplayFileName,
+                ContentType,
+                SizeBytes,
+                UploadedByUserId,
+                UploadedAtUtc,
+                Checksum
+            FROM Attachments
+            WHERE RevisionId = {currentRevision.RevisionId};
+            ");
+
+            // 14. Update the current published revision.
+            // EF Core checks the original RowVersion.
+
+            existingCase.CurrentPublishedRevisionId =
+                newRevision.RevisionId;
+
+            // 15. Record the update in AuditLogs.
+
+            _dbContext.AuditLogs.Add(new AuditLog
+            {
+                ActorUserId = userId,
+
+                Action = isManagerEdit
+                ? "CaseUpdatedByManager"
+                : "CaseUpdated",
+
+                TargetType = "Case",
+
+                TargetId = existingCase.CaseId.ToString(),
+
+                Outcome = "Success",
+
+                OccurredAtUtc = now,
+
+                Metadata =
+                    $"Previous revision: {currentRevision.RevisionId}; " +
+                    $"New revision: {newRevision.RevisionId}; " +
+                    $"Published version: {nextVersionNumber}."
+            });
+
+            // Notify the original author when a manager
+            // directly updates someone else's case.
+
+            if (isManagerEdit)
+            {
+                _dbContext.Notifications.Add(new Notification
+                {
+                    RecipientUserId = existingCase.AuthorUserId,
+
+                    Type = NotificationType.CaseUpdatedByManager,
+
+                    EditRequestId = null,
+
+                    RevisionId = newRevision.RevisionId,
+
+                    CreatedAtUtc = now,
+
+                    ReadAtUtc = null
+                });
+            }
+
+            await _dbContext.SaveChangesAsync();
+
+            // 16. Commit the complete update.
+
+            await transaction.CommitAsync();
+
+            return Ok(new
+            {
+                existingCase.CaseId,
+
+                PreviousRevisionId =
+                    currentRevision.RevisionId,
+
+                newRevision.RevisionId,
+
+                newRevision.Title,
+
+                VersionNumber = nextVersionNumber,
+
+                newRevision.PublishedAtUtc,
+
+                IsOwner = isOwner,
+
+                Message = "Case updated and new revision published successfully."
+            });
+        }
+
+        // Handle optimistic concurrency conflicts.
+
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync();
+
+            return Conflict(new
+            {
+                Message = "The case was modified by another request. Reload the case and try again."
+            });
+        }
+
+        // Handle duplicate database records and unique constraints.
+
+        catch (DbUpdateException ex)
+            when (ex.InnerException is SqlException sqlException &&
+                  sqlException.Number is 2601 or 2627)
+        {
+            await transaction.RollbackAsync();
+
+            return Conflict(new
+            {
+                Message = "The update conflicts with an existing database record. Reload the case and try again."
+            });
+        }
+
+        // Handle SQL Server concurrency deadlocks.
+
+        catch (Exception ex)
+            when (
+                ex is SqlException { Number: 1205 } ||
+                ex.InnerException is SqlException { Number: 1205 })
+        {
+            // SQL Server has already rolled back
+            // the deadlock victim's transaction.
+
+            return Conflict(new
+            {
+                Message = "A concurrent operation interrupted the update. Reload the case and try again."
+            });
+        }
+    }
+
 
 
 

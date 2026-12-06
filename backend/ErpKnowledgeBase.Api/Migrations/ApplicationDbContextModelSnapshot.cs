@@ -205,9 +205,9 @@ namespace ErpKnowledgeBase.Api.Migrations
 
                     b.ToTable("CaseEditRequests", null, t =>
                         {
-                            t.HasCheckConstraint("CK_CaseEditRequests_RejectionNote", "(\n                        [Status] <> 'Rejected'\n                        OR\n                        ([DecisionNote] IS NOT NULL\n                            AND LEN(LTRIM(RTRIM([DecisionNote]))) > 0)\n                    )");
+                            t.HasCheckConstraint("CK_CaseEditRequests_RejectionNote", "(\r\n                        [Status] <> 'Rejected'\r\n                        OR\r\n                        ([DecisionNote] IS NOT NULL\r\n                            AND LEN(LTRIM(RTRIM([DecisionNote]))) > 0)\r\n                    )");
 
-                            t.HasCheckConstraint("CK_CaseEditRequests_Review", "(\n                        ([Status] = 'Pending'\n                            AND [ReviewedByUserId] IS NULL\n                            AND [ReviewedAtUtc] IS NULL)\n                        OR\n                        ([Status] IN ('Approved', 'Rejected')\n                            AND [ReviewedByUserId] IS NOT NULL\n                            AND [ReviewedAtUtc] IS NOT NULL)\n                    )");
+                            t.HasCheckConstraint("CK_CaseEditRequests_Review", "(\r\n                        ([Status] = 'Pending'\r\n                            AND [ReviewedByUserId] IS NULL\r\n                            AND [ReviewedAtUtc] IS NULL)\r\n                        OR\r\n                        ([Status] IN ('Approved', 'Rejected')\r\n                            AND [ReviewedByUserId] IS NOT NULL\r\n                            AND [ReviewedAtUtc] IS NOT NULL)\r\n                    )");
                         });
                 });
 
@@ -365,7 +365,7 @@ namespace ErpKnowledgeBase.Api.Migrations
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("datetime2");
 
-                    b.Property<int>("EditRequestId")
+                    b.Property<int?>("EditRequestId")
                         .HasColumnType("int");
 
                     b.Property<DateTime?>("ReadAtUtc")
@@ -375,14 +375,28 @@ namespace ErpKnowledgeBase.Api.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(450)");
 
+                    b.Property<int?>("RevisionId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
                     b.HasKey("NotificationId");
 
                     b.HasIndex("EditRequestId")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("[EditRequestId] IS NOT NULL");
+
+                    b.HasIndex("RevisionId");
 
                     b.HasIndex("RecipientUserId", "CreatedAtUtc");
 
-                    b.ToTable("Notifications", (string)null);
+                    b.ToTable("Notifications", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Notifications_TypeReference", "(\r\n                (\r\n                    [Type] IN (\r\n                        'EditRequestApproved',\r\n                        'EditRequestRejected'\r\n                    )\r\n                    AND [EditRequestId] IS NOT NULL\r\n                    AND [RevisionId] IS NULL\r\n                )\r\n                OR\r\n                (\r\n                    [Type] = 'CaseUpdatedByManager'\r\n                    AND [EditRequestId] IS NULL\r\n                    AND [RevisionId] IS NOT NULL\r\n                )\r\n            )");
+                        });
                 });
 
             modelBuilder.Entity("ErpKnowledgeBase.Api.Entities.RegistrationRequest", b =>
@@ -425,7 +439,7 @@ namespace ErpKnowledgeBase.Api.Migrations
 
                     b.ToTable("RegistrationRequests", null, t =>
                         {
-                            t.HasCheckConstraint("CK_RegistrationRequests_Review", "(\n                        ([Status] = 'Pending'\n                            AND [ReviewedByUserId] IS NULL\n                            AND [ReviewedAtUtc] IS NULL)\n                        OR\n                        ([Status] IN ('Approved', 'Rejected')\n                            AND [ReviewedByUserId] IS NOT NULL\n                            AND [ReviewedAtUtc] IS NOT NULL)\n                    )");
+                            t.HasCheckConstraint("CK_RegistrationRequests_Review", "(\r\n                        ([Status] = 'Pending'\r\n                            AND [ReviewedByUserId] IS NULL\r\n                            AND [ReviewedAtUtc] IS NULL)\r\n                        OR\r\n                        ([Status] IN ('Approved', 'Rejected')\r\n                            AND [ReviewedByUserId] IS NOT NULL\r\n                            AND [ReviewedAtUtc] IS NOT NULL)\r\n                    )");
                         });
                 });
 
@@ -796,8 +810,7 @@ namespace ErpKnowledgeBase.Api.Migrations
                     b.HasOne("ErpKnowledgeBase.Api.Entities.CaseEditRequest", "EditRequest")
                         .WithOne("Notification")
                         .HasForeignKey("ErpKnowledgeBase.Api.Entities.Notification", "EditRequestId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("ErpKnowledgeBase.Api.Entities.User", "Recipient")
                         .WithMany()
@@ -805,9 +818,16 @@ namespace ErpKnowledgeBase.Api.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("ErpKnowledgeBase.Api.Entities.CaseRevision", "Revision")
+                        .WithMany()
+                        .HasForeignKey("RevisionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("EditRequest");
 
                     b.Navigation("Recipient");
+
+                    b.Navigation("Revision");
                 });
 
             modelBuilder.Entity("ErpKnowledgeBase.Api.Entities.RegistrationRequest", b =>

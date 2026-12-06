@@ -2,7 +2,7 @@
 
 ## 1. Project scope
 
-The ERP Knowledge Base will let employees record and find reusable ERP problem-solving cases. Managers will control account access, review proposed changes to other employees' cases, and monitor activity.
+The ERP Knowledge Base will let employees record and find reusable ERP problem-solving cases. Managers will control account access, directly edit any published case, review employee-proposed changes, and monitor activity.
 
 The first release (MVP) should be a practical, usable knowledge base. It will focus on essential documentation, access control, review, and discovery rather than enterprise integrations or advanced automation.
 
@@ -16,11 +16,12 @@ The first release (MVP) should be a practical, usable knowledge base. It will fo
 | Manager account approval | A manager can approve or reject pending registration requests. |
 | Login and logout | Approved users can securely sign in and out. |
 | Employee and manager roles | Access and available actions depend on the user's role. |
-| Create documentation | Employees can create and submit new cases to the knowledge base. |
-| Edit own documentation | Employees can edit cases they created. |
-| Request edits to another employee's documentation | Employees can submit proposed changes for review; the published case remains unchanged until approval. |
+| Create documentation | Active employees and managers can create and publish new cases to the knowledge base. |
+| Edit own documentation | Employees and managers can edit cases they created; each edit publishes a new revision and preserves history. |
+| Manager direct editing | Managers can directly edit any published case without approval. The original owner remains unchanged, and the manager is recorded as the revision submitter. |
+| Request edits to another employee's documentation | Employees can submit proposed changes for review; the proposal remains unpublished until approval. |
 | Manager review | Managers open pending requests in an in-app review queue and compare the published version the employee started from with the proposed version side by side. Approval publishes the proposal as a new version. Rejection requires written feedback. | 
-| Edit decision notifications | The requester receives an in-app notification for either outcome and can read the manager’s feedback inside a rejection notification. |
+| In-app notifications | The requester receives an approval or rejection notification, including rejection feedback when rejected. The original case owner receives a notification when a manager directly edits their case; editing one's own case does not create this notification. |
 | Search | Users can search cases by title, keywords, problem description, and error message. |
 | Filters and categories | Users can filter cases by ERP module/category and other available case metadata. |
 | SQL and code blocks | Cases can include formatted SQL queries or scripts and an explanation of the code. |
@@ -34,7 +35,7 @@ The first release (MVP) should be a practical, usable knowledge base. It will fo
 - ERP system integrations
 - Advanced notification features
 
-In-app edit decision notifications are included in the MVP. Direct messages and email alerts are outside the MVP.
+In-app edit decision and manager case-update notifications are included in the MVP. Direct messages and email alerts are outside the MVP.
 
 ## 3. User roles and permissions
 
@@ -50,6 +51,7 @@ In-app edit decision notifications are included in the MVP. Direct messages and 
 ### Manager
 
 - Approve or reject employee registration requests.
+- Directly edit any published case without another manager's approval. Preserve original ownership and earlier revisions; notify the original owner when editing someone else's case.
 - Open **Review request** from the in-app review queue, compare both versions side by side, and approve or reject. Enter feedback before rejecting.
 - View audit logs and track knowledge-base activity.
 - Deactivate accounts.
@@ -66,11 +68,13 @@ In-app edit decision notifications are included in the MVP. Direct messages and 
 - As an employee, I want to edit my own documentation so that I can correct or improve it.
 - As an employee, I want to request changes to documentation created by others so that I can suggest improvements without changing the published case.
 - As an employee, I want to search using error messages and keywords so that I can find relevant cases quickly.
+- As an employee, I want to receive a private notification when a manager updates my case so that I can review the newly published version.
 
 ### Manager stories
 
 - As a manager, I want to approve or reject registration requests so that only authorized employees can access the knowledge base.
-- As a manager, I want to review edit requests before changes are applied so that shared documentation remains accurate.
+- As a manager, I want to review employee edit requests before changes are applied so that shared documentation remains accurate.
+- As a manager, I want to directly correct any published case so that urgent or necessary documentation changes do not require another manager's approval.
 - As a manager, I want to view audit logs so that I can understand important activity in the knowledge base.
 - As a manager, I want to deactivate accounts so that access can be removed when needed.
 - As a manager, I want to track activity in the knowledge base so that I can monitor its use and contribution.
@@ -104,19 +108,30 @@ SQL queries and scripts must be displayed as code, separate from their explanato
 1. Registration requests must remain pending until a manager approves them; rejected or pending users cannot use approved-user functionality.
 2. The application must enforce employee and manager permissions for protected actions.
 3. Employees must be able to create cases and edit their own cases.
-4. An employee's proposed change to another person's case must go through manager review. The published case must not change before approval.
+4. An employee's proposed change to another person's case must go through manager review. The proposal must not change the published case before approval.
 5. Search must support case text, keywords, and error messages. Users must be able to narrow results using categories/ERP modules.
 6. Case fields marked required above must be provided before a case can be submitted.
 7. Important actions, including account decisions, case creation and edits, edit-request decisions, and account deactivation, must be recorded in audit logs.
 8. The interface must be usable in English and Arabic, including right-to-left presentation for Arabic.
+9. An active manager may directly edit any published case without another manager's approval. Direct edits create new published revisions without changing original ownership or overwriting history.
+10. A direct manager edit of another user's case must create a private in-app notification for the original owner. Publication, audit logging and notification creation must succeed or roll back together. Own-case edits do not create a manager-update notification.
+11. Publishing a new version of an existing case must check the base revision and protect against concurrent updates. An outdated edit or proposal cannot overwrite a newer published revision.
 
 ## Edit request workflow
 
-1. An employee opens a published case, edits a field such as the solution, and submits the change for review.
+1. An employee opens another user's published case, edits the documentation, and submits a complete proposed revision for review.
 2. The manager opens **Review request** from the in-app queue. The review screen shows the original published version used for the proposal in one pane and the edited version in the other.
 3. Approval publishes the edited version and retains the previous version in history. If the published case changed after submission, approval requires an updated proposal.
 4. Rejection requires a note explaining the decision. The current published version remains available.
 5. The requester receives a private in-app notification for either decision. The rejection notification displays the manager’s feedback.
+
+## Manager direct editing workflow
+
+1. An active manager opens any published case and submits updated documentation based on its current revision.
+2. The API validates the edit, including the base revision and concurrency rules, and publishes a new revision without requiring another manager's approval.
+3. The original owner and earlier revisions are preserved. The manager is recorded as the revision submitter and audit actor.
+4. If the manager is not the original owner, the API creates a private notification for the owner referencing the new revision in the same transaction. The inbox uses a generic manager label rather than exposing the manager's identity.
+5. If the base revision is outdated or the update fails, no revision, audit success event or notification is committed. Pending proposals based on a superseded revision cannot be approved without an updated proposal.
 
 ## 7. MVP success criteria
 
@@ -124,4 +139,6 @@ SQL queries and scripts must be displayed as code, separate from their explanato
 - An approved employee can create a case, find it through search or filters, and edit it.
 - An employee can propose a change to another employee's case, and a manager can approve or reject it without losing the published version before approval.
 - A manager can review registration requests, deactivate accounts, and inspect audit activity.
+- A manager can directly edit another user's case without approval; ownership and history remain intact, and the original owner receives a private notification.
+- Employees cannot directly edit other users' cases, and failed or stale edits do not publish changes or create notifications.
 - Users can document and read and write cases in English or Arabic, including optional code and attachments.

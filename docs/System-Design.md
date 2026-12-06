@@ -96,17 +96,20 @@ The MVP uses Identity-managed credentials. Enterprise SSO/Entra ID integration i
 | Register / request access | Yes | Yes, via controlled provisioning if needed |
 | View/search published cases | Yes | Yes |
 | Create a new case | Yes | Yes |
-| Edit a case they originally created | Yes; publish new revision directly | Yes |
-| Propose an edit to another author's case | Yes; requires manager review | Optional, according to manager workflow |
+| Edit a case they originally created | Yes; publish new revision directly | Yes; publish new revision directly |
+| Directly edit another author's case | No | Yes; publish new revision and notify original owner |
+| Propose an edit to another author's case | Yes; requires manager review | Not required; manager can edit directly |
 | Approve/reject another employee's edit request | No | Yes |
 | Approve/reject registrations | No | Yes |
 | Deactivate accounts | No | Yes |
 | View audit logs and identifiable case authorship | No | Yes |
+| Read or mark notifications as read | Own notifications only | Own notifications only |
+| Overwrite or delete historical revisions | No | No |
 | Access attachments | Published-case attachments only, or own permitted submissions | As authorized for review and published cases |
 
 **Author anonymity:** Employees must not see the identity, email, user ID, or other identifying metadata of authors of other employees' cases. The API must return role-appropriate response models; hiding a name in React is insufficient. Managers may view authorship and audit records. An employee may see that they own a case (and may access their own history), without exposing other authors through search results, revision history, download metadata, or API responses.
 
-Every protected API action must independently enforce role, account status, and case ownership. A desktop client cannot be trusted to enforce permissions.
+Every protected API action must independently enforce role, account status, and resource permissions. Direct editing requires ownership or the Manager role; managers must not change original ownership. A desktop client cannot be trusted to enforce permissions.
 
 ## 4. Case lifecycle and documentation requirements
 
@@ -130,7 +133,7 @@ Every protected API action must independently enforce role, account status, and 
 | Attachments | No | API-controlled files |
 | Related cases | No | References to other published cases |
 
-The API—not only the frontend—must validate all required fields, lengths, allowable attachments, and referenced IDs. A new case is published after valid submission; editing one's own case produces a new published revision. Drafts are **not included** in this MVP unless added in a separate requirement change.
+The API—not only the frontend—must validate all required fields, lengths, allowable attachments, and referenced IDs. A new case is published after valid submission; editing one's own case or an authorized manager's direct edit produces a new published revision. Drafts are **not included** in this MVP unless added in a separate requirement change.
 
 Render stored SQL/script content as **text**, never execute it from the knowledge base. Escape untrusted content and sanitize any supported rich text. Do not permit attachment names, code, or case descriptions to inject executable HTML/JavaScript.
 
@@ -139,19 +142,21 @@ Render stored SQL/script content as **text**, never execute it from the knowledg
 1. Each case has a stable identity and a pointer to its **current published revision**.
 2. Each revision contains a complete snapshot of the documentation. Revision **content is immutable** once submitted; publication/review state is tracked separately or via controlled status metadata.
 3. The initial valid submission creates published revision 1.
-4. An original author can edit their case by creating the next published revision directly; earlier published versions remain available.
-5. Editing another author's case creates a proposed revision plus an edit request, with the current published revision recorded as its **base revision**. The proposal is invisible in normal employee search until approved.
+4. An original author or an active manager can directly edit a published case by creating the next published revision; earlier versions remain available. A manager editing another user's case does not require another manager's approval. The original author remains the owner; the manager becomes the revision submitter. The publication, `CaseUpdatedByManager` audit event and notification to the original owner are committed together. Own-case edits use `CaseUpdated` and do not create a manager-update notification.
+5. An employee editing another author's case must submit a proposed revision plus an edit request, with the current published revision recorded as its **base revision**. The proposal is invisible in normal employee search until approved.
 6. Pending requests appear in the manager’s in-app review queue. **Review request** opens a split screen with the base published revision in one pane and the proposed revision in the other. The manager can approve or reject. Rejection requires nonblank feedback. The API retains the decision, reviewer, timestamp, and feedback.
 7. Approval publishes the proposed snapshot as the next version and advances the current-revision pointer. Rejection preserves the current version and stores the feedback. For either outcome, the API writes the decision, applicable publication changes, audit event, and private in-app notification in one transaction.
 8. If the current published revision has changed since a proposal was submitted, **approval must be blocked as a conflict**. The manager/requester can compare changes and submit an updated proposal against the current revision; no silent overwrite.
-9. Publishing—including an author's direct edit—must use an optimistic concurrency check and a database transaction to avoid lost updates or duplicate published revision numbers.
+9. Publishing a new version of an existing case, including direct edits by owners and managers, must compare the base revision with the current revision and use the case's optimistic concurrency token and a database transaction to avoid lost updates or duplicate published revision numbers. A manager's direct edit can make existing proposals stale; such proposals cannot be approved against the superseded base.
 10. Pending/rejected proposals and identifying reviewer/author information remain accessible only to authorized users. Employees can inspect published history without learning the identities of other authors.
 
-### 4.3 In-app review and decision notifications
+### 4.3 In-app review and notifications
 
 The manager queue lists pending edit requests for authorized managers. The review endpoint returns the base and proposed snapshots. If the base is stale, the UI flags the conflict and the API blocks approval. No decision notification is created for an unsuccessful approval attempt.
 
-The employee’s notification inbox shows approved or rejected outcomes for their own requests. Rejection notifications display the manager’s feedback directly and link to the request. The API checks recipient ownership for reading or marking a notification as read. The MVP uses the queue and inbox for delivery. Email and direct messages are outside its scope.
+The notification inbox shows approved or rejected outcomes for the recipient's own requests and manager updates to cases they originally created. Rejection notifications display the manager’s feedback directly and link to the request. Manager-update notifications link to the newly published revision and use a generic manager label without exposing the editor's identity. The API checks recipient ownership for reading or marking a notification as read, even for managers. No notification is created for an own-case edit or a failed direct edit. The MVP uses the queue and inbox for delivery. Email and direct messages are outside its scope.
+
+Notification types are `EditRequestApproved`, `EditRequestRejected`, and `CaseUpdatedByManager`. Decision notifications reference an edit request; direct manager-update notifications reference a published revision. The message is generated from the type and associated data. Notification retrieval and read-status endpoints are a separate implementation milestone.
 
 ## 5. Logical database design
 
@@ -159,14 +164,14 @@ The schema below is a logical design. SQL types, indexes, foreign-key behavior, 
 
 | Entity | Important data and relationships |
 |---|---|
-| `AspNetUsers` (extended Identity user) | User ID, normalized email, credential data managed by Identity, account status, creation/decision dates; no plaintext passwords |
+| `Users` (extended Identity user) | User ID, normalized email, credential data managed by Identity, account status, creation/decision dates; no plaintext passwords |
 | `AspNetRoles` / `AspNetUserRoles` | Employee and Manager roles and their assignments |
 | `RegistrationRequests` | Requester, Pending/Approved/Rejected status, submitted date, reviewing manager, decision date, optional note |
 | `Modules` | ERP module ID, English/Arabic display names as applicable, active status |
-| `Cases` | Stable case ID, original author ID, created timestamp, current published revision ID, concurrency token (`rowversion`), optional administrative state |
-| `CaseRevisions` | Revision ID, case ID, submitted-by ID, submission timestamp, snapshot of all case form fields, base revision reference when applicable, published number if published |
+| `Cases` | Stable case ID, original author ID, created timestamp, current published revision ID, concurrency token (`rowversion`) |
+| `CaseRevisions` | Revision ID, case ID, submitted-by ID, submission timestamp, snapshot of all case form fields, published version number and publication timestamp when published |
 | `CaseEditRequests` | Case ID, proposed revision ID, requester ID, base published revision ID, Pending/Approved/Rejected state, reviewer, review time, decision note required on rejection |
-| `Notifications` | Recipient user, edit request, creation time, optional read time. The request supplies the outcome and rejection feedback. One notification per decided request. |
+| `Notifications` | Recipient user, type, optional edit request, optional revision, creation time and optional read time. Exactly one reference is populated according to type. One decision notification per edit request; manager-update notifications reference the newly published revision and are addressed to the original owner. |
 | `CaseRevisionKeywords` | Revision ID and normalized keyword, enabling searchable/filterable keywords per revision |
 | `CaseRevisionRelatedCases` | Revision ID and related case ID, preserving links as of that revision |
 | `Attachments` | Revision ID, FileContent, sanitized/display filename, MIME type, byte size, uploaded-by ID, upload date, optional checksum |
@@ -177,17 +182,18 @@ The schema below is a logical design. SQL types, indexes, foreign-key behavior, 
 - One user can create many cases; **original case authorship is immutable** for ownership checks.
 - One case has many revisions; at most one revision is designated as its current published revision, and it must belong to that case.
 - One edit request references one proposed revision, one case, a requester, and its base published revision. Prevent duplicate processing of a reviewed request.
+- A notification references one recipient and either an edit request or a published revision, depending on its type. A check constraint enforces the type/reference combination; a filtered unique index on non-null edit request IDs prevents duplicate decision notifications.
 - Published revision numbers are unique **within each case**; pending proposals need not have a published revision number.
 - A revision is associated with zero or more attachments, keywords, and related cases. Access to those records follows the revision's visibility rules.
 - Use foreign keys and appropriate delete restrictions so disabling an account does not destroy cases or audit history.
 - Use UTC for server-side timestamps; format displayed dates/times for the user's locale.
-- A SQL Server `rowversion` on `Cases`, checked within a transaction, can support optimistic concurrency. The API must also compare each proposed edit's base revision with the current revision before publishing.
+- A SQL Server `rowversion` on `Cases`, checked within a transaction, supports optimistic concurrency. The API must compare the base revision with the current revision before publishing direct edits or approving proposals.
 
 Published content should be retrieved through the `Cases.CurrentPublishedRevisionId` pointer, not by assuming the latest inserted revision is published.
 
 ### 5.2 Audit logs and sensitive information
 
-Audit registration decisions, account activation/deactivation, case creation, direct revisions, proposals, review decisions, and relevant administrative changes. Logs should contain event identity, outcome, actor, target, and timestamp, but **must not record passwords, tokens, raw connection strings, sensitive attachment contents, or unnecessary customer details**. Restrict log access to managers/authorized administrators and define retention with company IT.
+Audit registration decisions, account activation/deactivation, case creation, direct revisions (including the distinct `CaseUpdatedByManager` action for edits of another user's case), proposals, review decisions, and relevant administrative changes. Logs should contain event identity, outcome, actor, target, and timestamp, but **must not record passwords, tokens, raw connection strings, sensitive attachment contents, or unnecessary customer details**. Restrict log access to managers/authorized administrators and define retention with company IT.
 
 ## 6. Search, localization, and attachments
 
@@ -304,6 +310,9 @@ Company-managed API host
 - [ ] Employee API responses never expose other case authors' identities.
 - [ ] A case cannot be submitted without its required documentation fields.
 - [ ] The original author can publish a new revision while preserving older revisions.
+- [ ] A manager can directly edit another user's case, preserving the original owner, earlier revisions and attachments, and recording the manager as revision submitter.
+- [ ] A direct manager edit of another user's case creates a private notification referencing the new revision and a `CaseUpdatedByManager` audit event in the publication transaction.
+- [ ] Own-case edits and failed edits create no manager-update notification; stale direct edits are rejected for both roles.
 - [ ] Another employee's proposed revision does not replace published content before approval.
 - [ ] Managers can open a pending request and compare its base and proposal side by side.
 - [ ] Rejection requires feedback. Either decision creates exactly one private in-app notification for the requester, and the rejection notification shows the feedback.
