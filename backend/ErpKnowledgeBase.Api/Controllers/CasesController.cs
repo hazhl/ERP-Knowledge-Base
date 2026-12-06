@@ -218,8 +218,10 @@ public class CasesController : ControllerBase
 
             // 12. Return the result without exposing authorship.
 
-            return StatusCode(
-                StatusCodes.Status201Created,
+
+            return CreatedAtAction(
+                nameof(GetCaseDetails),
+                new { id = newCase.CaseId },
                 new
                 {
                     newCase.CaseId,
@@ -236,6 +238,7 @@ public class CasesController : ControllerBase
                     Message = "Case created and published successfully."
                 });
         }
+
         catch (DbUpdateException ex)
             when (ex.InnerException is SqlException sqlException &&
                   sqlException.Number is 2601 or 2627)
@@ -417,6 +420,234 @@ public class CasesController : ControllerBase
 
         return Ok(response);
     }
+
+
+    // =====================================================
+    // GET /api/cases/{id}
+    // =====================================================
+
+    /// <summary>
+    /// Returns the complete documentation of the
+    /// current published revision of a case.
+    /// </summary>
+    [HttpGet("{id:int}")]
+    public async Task<IActionResult> GetCaseDetails(int id)
+    {
+        // 1. Validate the case ID.
+
+        if (id <= 0)
+        {
+            return BadRequest(new
+            {
+                Message = "Invalid case ID."
+            });
+        }
+
+        // 2. Identify the authenticated user.
+
+        var userId = _userManager.GetUserId(User);
+
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return Unauthorized();
+        }
+
+        var isManager = User.IsInRole("Manager");
+
+        // 3. Retrieve the current published revision.
+
+        var result = await _dbContext.Cases
+            .AsNoTracking()
+
+            .Where(c =>
+                c.CaseId == id &&
+                c.CurrentPublishedRevisionId != null &&
+                c.CurrentPublishedRevision!
+                    .PublishedVersionNumber != null &&
+                c.CurrentPublishedRevision!
+                    .PublishedAtUtc != null)
+
+            .Select(c => new CaseDetailsDto
+            {
+                // Case and revision information
+
+                CaseId = c.CaseId,
+
+                RevisionId =
+                    c.CurrentPublishedRevision!.RevisionId,
+
+                VersionNumber =
+                    c.CurrentPublishedRevision!
+                        .PublishedVersionNumber!.Value,
+
+                CreatedAtUtc = c.CreatedAtUtc,
+
+                PublishedAtUtc =
+                    c.CurrentPublishedRevision!
+                        .PublishedAtUtc!.Value,
+
+                IsOwner = c.AuthorUserId == userId,
+
+
+                // Module information
+
+                ModuleId =
+                    c.CurrentPublishedRevision!.ModuleId,
+
+                ModuleName =
+                    c.CurrentPublishedRevision!.Module.Name,
+
+                ModuleArabicName =
+                    c.CurrentPublishedRevision!.Module.ArabicName,
+
+
+                // Complete documentation
+
+                Title =
+                    c.CurrentPublishedRevision!.Title,
+
+                ProblemDescription =
+                    c.CurrentPublishedRevision!.ProblemDescription,
+
+                ErrorMessage =
+                    c.CurrentPublishedRevision!.ErrorMessage,
+
+                RootCause =
+                    c.CurrentPublishedRevision!.RootCause,
+
+                TroubleshootingSteps =
+                    c.CurrentPublishedRevision!.TroubleshootingSteps,
+
+                Solution =
+                    c.CurrentPublishedRevision!.Solution,
+
+                VerificationSteps =
+                    c.CurrentPublishedRevision!.VerificationSteps,
+
+                SqlScript =
+                    c.CurrentPublishedRevision!.SqlScript,
+
+                CodeExplanation =
+                    c.CurrentPublishedRevision!.CodeExplanation,
+
+                ErpVersion =
+                    c.CurrentPublishedRevision!.ErpVersion,
+
+                WarningsAndRisks =
+                    c.CurrentPublishedRevision!.WarningsAndRisks,
+
+
+                // Search keywords
+
+                Keywords =
+                    c.CurrentPublishedRevision!.Keywords
+                        .OrderBy(k => k.NormalizedKeyword)
+                        .Select(k =>
+                            k.DisplayKeyword ??
+                            k.NormalizedKeyword)
+                        .ToList(),
+
+
+                // Related published cases
+
+                RelatedCases =
+                    c.CurrentPublishedRevision!.RelatedCases
+
+                        .Where(rc =>
+                            rc.RelatedCase.CurrentPublishedRevisionId != null &&
+                            rc.RelatedCase.CurrentPublishedRevision!
+                                .PublishedVersionNumber != null &&
+                            rc.RelatedCase.CurrentPublishedRevision!
+                                .PublishedAtUtc != null)
+
+                        .OrderBy(rc => rc.RelatedCaseId)
+
+                        .Select(rc => new RelatedCaseDto
+                        {
+                            CaseId = rc.RelatedCaseId,
+
+                            Title =
+                                rc.RelatedCase
+                                    .CurrentPublishedRevision!.Title,
+
+                            ModuleName =
+                                rc.RelatedCase
+                                    .CurrentPublishedRevision!
+                                    .Module.Name
+                        })
+                        .ToList(),
+
+
+                // Attachment metadata only
+
+                Attachments =
+                    c.CurrentPublishedRevision!.Attachments
+
+                        .OrderBy(a => a.AttachmentId)
+
+                        .Select(a => new AttachmentMetadataDto
+                        {
+                            AttachmentId = a.AttachmentId,
+
+                            DisplayFileName = a.DisplayFileName,
+
+                            ContentType = a.ContentType,
+
+                            SizeBytes = a.SizeBytes,
+
+                            UploadedAtUtc = a.UploadedAtUtc
+                        })
+                        .ToList(),
+
+
+                // Original author - managers only
+
+                AuthorUserId =
+                    isManager ? c.AuthorUserId : null,
+
+                AuthorName =
+                    isManager ? c.Author.FullName : null,
+
+                AuthorEmail =
+                    isManager ? c.Author.Email : null,
+
+
+                // Current revision author - managers only
+
+                SubmittedByUserId =
+                    isManager
+                        ? c.CurrentPublishedRevision!.SubmittedByUserId
+                        : null,
+
+                SubmittedByName =
+                    isManager
+                        ? c.CurrentPublishedRevision!.SubmittedBy.FullName
+                        : null,
+
+                SubmittedByEmail =
+                    isManager
+                        ? c.CurrentPublishedRevision!.SubmittedBy.Email
+                        : null
+            })
+
+            .AsSplitQuery()
+            .FirstOrDefaultAsync();
+
+        // 4. Handle missing or unpublished cases.
+
+        if (result == null)
+        {
+            return NotFound(new
+            {
+                Message = "Published case not found."
+            });
+        }
+
+        // 5. Return complete case documentation.
+
+        return Ok(result);
+    }
+
 
 
     // =====================================================
