@@ -21,18 +21,18 @@ Tauri 2 desktop application
                   v
               SQL Server
 
-API --------> Protected attachment storage
+(Attachment bytes and metadata are stored in SQL Server.)
 ```
 
 The same application architecture and database model will be used locally and on the company server. The move to central hosting should require deployment configuration, infrastructure setup, a planned data migration, and validation—not a rewrite of the application.
 
 ### 1.1 Local-first development and MVP demonstration
 
-- The Tauri application, ASP.NET Core API, SQL Server, and attachment storage run on the developer's Windows computer.
+- The Tauri application, ASP.NET Core API, and SQL Server run on the developer's Windows computer.
 - The client calls an API bound to the loopback interface (`127.0.0.1` / `localhost`); SQL Server is accessible only to the local API and authorized development tools.
 - Local development can use HTTP **only on loopback**. Use HTTPS for remote access or any shared pilot.
 - This phase is intended for development and a controlled MVP demonstration, **not simultaneous access from multiple employees' PCs**.
-- The local database is the single source of truth. Back up its data and attachment files before meaningful schema changes and before migration.
+- The local database is the single source of truth. Back up its data, including attachment bytes before meaningful schema changes and before migration.
 - Do not use real customer credentials, production secrets, or unapproved personal/customer data in test cases or attachments.
 
 ### 1.2 Company-server deployment
@@ -40,7 +40,7 @@ The same application architecture and database model will be used locally and on
 After management and IT approval:
 
 - The ASP.NET Core API runs on a company-managed server, accessed through an approved HTTPS endpoint.
-- SQL Server and attachment storage are centrally hosted on approved company infrastructure and accessible to the API, not desktop clients.
+- SQL Server (including attachments) is centrally hosted on approved company infrastructure and accessible to the API, not desktop clients.
 - Employees and managers run the Tauri desktop app on their own Windows computers and connect to the central API over the company LAN, VPN, or another approved access path.
 - The application has **no offline editing or automatic cross-device synchronization** in the MVP. A network connection to the API is required for shared use.
 - API endpoint settings differ by environment; no production hostname, database password, or secret is hardcoded into the desktop executable.
@@ -58,7 +58,7 @@ After management and IT approval:
 | Database | Microsoft SQL Server | Central relational data and revision history |
 | Authentication | ASP.NET Core Identity with an API-compatible session/token design | Account credentials, roles, and protected API access |
 | Search | Parameterized SQL search initially; evaluate SQL Server Full-Text Search | Search published case fields, keywords, and error messages |
-| Attachments | API-managed files + SQL Server metadata | Secure upload, authorization, download, and version association |
+| Attachments | SQL Server VARBINARY(MAX) + metadata | Secure upload, authorization, download, and version association |
 | API protocol | REST over HTTP(S), JSON | Communication between desktop app and API |
 | Source control | Git and approved GitHub/company repository | Version control, reviews, and tracked changes |
 | Initial distribution | Tauri Windows executable/package, subject to IT checks | Manual distribution without an obligatory installer |
@@ -97,8 +97,8 @@ The MVP uses Identity-managed credentials. Enterprise SSO/Entra ID integration i
 | View/search published cases | Yes | Yes |
 | Create a new case | Yes | Yes |
 | Edit a case they originally created | Yes; publish new revision directly | Yes; publish new revision directly |
-| Directly edit another author's case | No | Yes; publish new revision and notify original owner |
-| Propose an edit to another author's case | Yes; requires manager review | Not required; manager can edit directly |
+| Directly edit another author's case | No | Yes, only without a pending request; publish new revision and notify original owner |
+| Propose an edit to another author's case | Yes, only without a pending request; requires manager review | No; use eligible direct editing instead |
 | Approve/reject another employee's edit request | No | Yes |
 | Approve/reject registrations | No | Yes |
 | Deactivate accounts | No | Yes |
@@ -109,7 +109,7 @@ The MVP uses Identity-managed credentials. Enterprise SSO/Entra ID integration i
 
 **Author anonymity:** Employees must not see the identity, email, user ID, or other identifying metadata of authors of other employees' cases. The API must return role-appropriate response models; hiding a name in React is insufficient. Managers may view authorship and audit records. An employee may see that they own a case (and may access their own history), without exposing other authors through search results, revision history, download metadata, or API responses.
 
-Every protected API action must independently enforce role, account status, and resource permissions. Direct editing requires ownership or the Manager role; managers must not change original ownership. A desktop client cannot be trusted to enforce permissions.
+Every protected API action must independently enforce role, account status, and resource permissions. Direct editing requires ownership or the Manager role; non-owner manager edits are blocked while a request is pending; managers must not change original ownership. A desktop client cannot be trusted to enforce permissions.
 
 ## 4. Case lifecycle and documentation requirements
 
@@ -142,12 +142,12 @@ Render stored SQL/script content as **text**, never execute it from the knowledg
 1. Each case has a stable identity and a pointer to its **current published revision**.
 2. Each revision contains a complete snapshot of the documentation. Revision **content is immutable** once submitted; publication/review state is tracked separately or via controlled status metadata.
 3. The initial valid submission creates published revision 1.
-4. An original author or an active manager can directly edit a published case by creating the next published revision; earlier versions remain available. A manager editing another user's case does not require another manager's approval. The original author remains the owner; the manager becomes the revision submitter. The publication, `CaseUpdatedByManager` audit event and notification to the original owner are committed together. Own-case edits use `CaseUpdated` and do not create a manager-update notification.
+4. An original author or an active manager can directly edit a published case by creating the next published revision; earlier versions remain available. A manager editing another user's case does not require another manager's approval but must resolve any pending request first. Original owners may edit while a request is pending. The original author remains the owner; the manager becomes the revision submitter. The publication, `CaseUpdatedByManager` audit event and notification to the original owner are committed together. Own-case edits use `CaseUpdated` and do not create a manager-update notification.
 5. An employee editing another author's case must submit a proposed revision plus an edit request, with the current published revision recorded as its **base revision**. The proposal is invisible in normal employee search until approved.
 6. Pending requests appear in the manager’s in-app review queue. **Review request** opens a split screen with the base published revision in one pane and the proposed revision in the other. The manager can approve or reject. Rejection requires nonblank feedback. The API retains the decision, reviewer, timestamp, and feedback.
 7. Approval publishes the proposed snapshot as the next version and advances the current-revision pointer. Rejection preserves the current version and stores the feedback. For either outcome, the API writes the decision, applicable publication changes, audit event, and private in-app notification in one transaction.
-8. If the current published revision has changed since a proposal was submitted, **approval must be blocked as a conflict**. The manager/requester can compare changes and submit an updated proposal against the current revision; no silent overwrite.
-9. Publishing a new version of an existing case, including direct edits by owners and managers, must compare the base revision with the current revision and use the case's optimistic concurrency token and a database transaction to avoid lost updates or duplicate published revision numbers. A manager's direct edit can make existing proposals stale; such proposals cannot be approved against the superseded base.
+8. If the current published revision has changed since a proposal was submitted, **approval must be blocked as a conflict**. The outdated request remains pending until a manager rejects it with explanatory feedback; only then may a fresh proposal be submitted against the current revision.
+9. Publishing a new version of an existing case, including direct edits by owners and managers, must compare the base revision with the current revision and use the case's optimistic concurrency token and a database transaction to avoid lost updates or duplicate published revision numbers. An original author's direct edit can make existing proposals stale; such proposals cannot be approved against the superseded base.
 10. Pending/rejected proposals and identifying reviewer/author information remain accessible only to authorized users. Employees can inspect published history without learning the identities of other authors.
 
 ### 4.3 In-app review and notifications
@@ -240,14 +240,14 @@ Audit registration decisions, account activation/deactivation, case creation, di
 
 The local database is authoritative until a deliberate cutover. There is **no automatic sync** between local and company databases.
 
-1. **Prepare:** Approve the hosting plan with IT; provision the API host, supported/licensed SQL Server target, attachment storage, TLS certificate, database service identity, DNS, and firewall rules.
+1. **Prepare:** Approve the hosting plan with IT; provision the API host, supported/licensed SQL Server target, TLS certificate, database service identity, DNS, and firewall rules.
 2. **Check compatibility:** Confirm backup/restore compatibility between SQL Server versions and that the selected API build matches the source database's EF Core migration history.
-3. **Rehearse:** Test restoration and attachment copying into a non-production environment; validate sign-in, roles, revision history, and searches.
-4. **Freeze source writes:** Stop edits/registrations on the local MVP, then take a verified full backup of SQL Server and a consistent copy of attachments. Keep both unchanged as the rollback source.
+3. **Rehearse:** Test restoration, including attachment bytes into a non-production environment; validate sign-in, roles, revision history, and searches.
+4. **Freeze source writes:** Stop edits/registrations on the local MVP, then take a verified full backup of SQL Server including attachment bytes. Keep it unchanged as the rollback source.
 5. **Restore:** Restore the local database backup to the destination SQL Server. **Do not first create an unrelated database schema and then restore over it.** Restored databases already contain schema and EF migration history.
 6. **Apply schema updates only if needed:** If the production API requires additional migrations beyond the restored schema, review and apply them **after restoration**, using an approved migration script/process and a database backup.
-7. **Transfer attachments:** Copy the files while preserving their storage keys, or update their references through a controlled migration. Verify counts and sample downloads.
-8. **Configure services:** Install/publish the API, set protected connection strings/secret configuration and storage paths, configure HTTPS and authorization, and initialize the required service permissions.
+7. **Verify attachments:** SQL Server restores file bytes and metadata together. Verify counts, checksums where available, and sample downloads; no separate file transfer is needed.
+8. **Configure services:** Install/publish the API, set protected connection strings/secret configuration, configure HTTPS and authorization, and initialize the required service permissions.
 9. **Validate:** Test approved/pending/deactivated accounts, login/logout, manager bootstrap/roles, case search, author anonymity, revision approval/conflict handling, audit logs, file downloads, and Arabic/English screens.
 10. **Cut over:** Configure distributed Tauri clients to use the central HTTPS API endpoint. Confirm connections from representative employee/manager PCs and formally designate the company database as the single source of truth.
 11. **Rollback plan:** Keep the source backup for an agreed retention period. If production accepts new writes, rollback requires a separate reconciliation plan; simply pointing users back to the old local database would lose those writes.
@@ -259,7 +259,7 @@ The local database is authoritative until a deliberate cutover. There is **no au
 - Local development uses loopback access; production uses TLS/HTTPS and an approved company network path.
 - Database users and permissions follow least privilege. The application connects with a restricted service identity, not a shared administrator login.
 - Secrets, certificates, token keys, and production connection strings are managed outside Git and outside the client bundle.
-- Production backups include SQL Server data, audit/revisions, and all referenced attachment files. Restoration must be tested.
+- Production backups include SQL Server data, audit/revisions, and attachment bytes and metadata. Restoration must be tested.
 - Set API request/attachment limits, error handling, structured logging without secrets, and a basic health check before wider deployment.
 - Company IT determines production hosting, licensing, backup retention, code signing, endpoint protection, and access policy.
 
@@ -282,9 +282,9 @@ Developer's Windows PC
            | HTTP loopback (localhost)
            v
   ASP.NET Core Web API
-       |          |
-       v          v
-  SQL Server   Local attachment folder
+       |
+       v
+  SQL Server (including attachments)
 
 
 COMPANY DEPLOYMENT (AFTER APPROVAL)
@@ -296,10 +296,9 @@ Employee / Manager Windows PCs
            v
 Company-managed API host
   ASP.NET Core Web API
-       |          |
-       |          +----> Protected attachment storage
+       |
        v
-  SQL Server (private company network)
+  SQL Server (private company network; includes attachments)
 ```
 
 ## 11. MVP design verification checklist
@@ -310,7 +309,7 @@ Company-managed API host
 - [ ] Employee API responses never expose other case authors' identities.
 - [ ] A case cannot be submitted without its required documentation fields.
 - [ ] The original author can publish a new revision while preserving older revisions.
-- [ ] A manager can directly edit another user's case, preserving the original owner, earlier revisions and attachments, and recording the manager as revision submitter.
+- [ ] A manager can directly edit another user's case without a pending request, preserving the original owner, earlier revisions and attachments, and recording the manager as revision submitter.
 - [ ] A direct manager edit of another user's case creates a private notification referencing the new revision and a `CaseUpdatedByManager` audit event in the publication transaction.
 - [ ] Own-case edits and failed edits create no manager-update notification; stale direct edits are rejected for both roles.
 - [ ] Another employee's proposed revision does not replace published content before approval.
@@ -332,3 +331,12 @@ Company-managed API host
 - [ASP.NET Core Identity API authentication](https://learn.microsoft.com/en-us/aspnet/core/security/authentication/identity-api-authorization)
 - [Entity Framework Core migrations](https://learn.microsoft.com/en-us/ef/core/managing-schemas/migrations/applying)
 - [SQL Server database restore](https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/restore-a-database-to-a-new-location-sql-server)
+
+## Additional design decisions â€” revision and proposal workflow (2026-12-07)
+
+- A proposal submission checks ownership, active module, related published cases, current base and pending-request restriction in a serializable transaction. It inserts an unpublished snapshot, keywords, related links, copied attachments, pending request and EditRequestSubmitted audit event atomically. The case pointer is unchanged.
+- Only one pending request per case is allowed. Non-owner manager direct edits check the same restriction inside their existing serializable transaction. Original authors may continue editing. A manager must reject an outdated pending request with a nonblank note before another proposal or non-owner manager edit can proceed. Manager review implementation remains upcoming.
+- HTTP 409 with CASE_EDIT_REQUEST_PENDING identifies pending-request conflicts. Employee responses omit the pending request ID and requester identity; manager edit conflicts include PendingEditRequestId for review navigation. The bilingual popup and proactive case-detail pending flag are future UI work. Concurrent conflicts may currently return a generic 409.
+- GET /api/edit-requests/my is employee-only, scopes results to the authenticated requester, filters by Pending/Approved/Rejected, and paginates (default 20, maximum 100). Return base/current/proposed IDs and titles, status, dates, decision note and IsOutdated (pending with a different current revision). No author or reviewer identities are returned. Separate count and page queries can differ under concurrent changes.
+- GET /api/cases/{id}/revisions and GET /api/cases/{id}/revisions/{revisionId} return published revisions only, even for managers. Historical detail requires matching case and revision IDs. Employees receive no author/submitter identity fields. Attachment metadata is returned without file bytes. Historical related-case IDs are preserved, but linked titles/modules reflect current publication; split queries are not guaranteed to be a transactionally consistent snapshot of mutable metadata.
+- Upcoming verification: cross-employee and concurrent submission protection, actual approved/rejected request filters, authorized proposal detail access and manager decisions. The architecture image should be checked separately for outdated external-storage labels.

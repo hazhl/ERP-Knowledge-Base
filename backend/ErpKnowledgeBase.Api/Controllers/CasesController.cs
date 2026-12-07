@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using ErpKnowledgeBase.Api.Enums;
+using ErpKnowledgeBase.Api.DTOs.EditRequests;
 
 namespace ErpKnowledgeBase.Api.Controllers;
 
@@ -730,6 +731,42 @@ public class CasesController : ControllerBase
                             "To edit another employee's case, submit an edit request."
                     });
             }
+
+
+            // Prevent managers from directly editing another
+            // user's case while an edit request is pending.
+            // Original case owners retain direct editing rights.
+
+            if (isManagerEdit)
+            {
+                var pendingRequest = await _dbContext.CaseEditRequests
+                    .Where(e =>
+                        e.CaseId == id &&
+                        e.Status == CaseEditRequestStatus.Pending)
+                    .Select(e => new
+                    {
+                        e.EditRequestId
+                    })
+                    .FirstOrDefaultAsync();
+
+                if (pendingRequest != null)
+                {
+                    return Conflict(new
+                    {
+                        Code = "CASE_EDIT_REQUEST_PENDING",
+
+                        Message =
+                            "This case has an edit request awaiting review. " +
+                            "Please approve or reject the existing request " +
+                            "before directly editing this case.",
+
+                        PendingEditRequestId =
+                            pendingRequest.EditRequestId
+                    });
+                }
+            }
+
+
             var currentRevision =
                 existingCase.CurrentPublishedRevision!;
 
@@ -1034,6 +1071,833 @@ public class CasesController : ControllerBase
             });
         }
     }
+
+
+    // =====================================================
+    // GET /api/cases/{id}/revisions
+    // =====================================================
+
+    /// <summary>
+    /// Returns the published revision history of a case.
+    /// Unpublished proposals are excluded.
+    /// Revision authorship is visible only to managers.
+    /// </summary>
+    [HttpGet("{id:int}/revisions")]
+    public async Task<IActionResult> GetRevisionHistory(int id)
+    {
+        // 1. Validate the case ID.
+
+        if (id <= 0)
+        {
+            return BadRequest(new
+            {
+                Message = "Invalid case ID."
+            });
+        }
+
+        // 2. Identify the authenticated user.
+
+        var userId = _userManager.GetUserId(User);
+
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return Unauthorized();
+        }
+
+        var isManager = User.IsInRole("Manager");
+
+
+        // 3. Retrieve the case and its published revisions.
+
+        var result = await _dbContext.Cases
+            .AsNoTracking()
+
+            .Where(c =>
+                c.CaseId == id &&
+                c.CurrentPublishedRevisionId != null &&
+                c.CurrentPublishedRevision!
+                    .PublishedVersionNumber != null &&
+                c.CurrentPublishedRevision!
+                    .PublishedAtUtc != null)
+
+            .Select(c => new CaseRevisionHistoryDto
+            {
+                CaseId = c.CaseId,
+
+                CurrentTitle =
+                    c.CurrentPublishedRevision!.Title,
+
+                CurrentRevisionId =
+                    c.CurrentPublishedRevisionId!.Value,
+
+                CurrentVersionNumber =
+                    c.CurrentPublishedRevision!
+                        .PublishedVersionNumber!.Value,
+
+                IsOwner = c.AuthorUserId == userId,
+
+                TotalRevisions = c.Revisions.Count(r =>
+                    r.PublishedVersionNumber != null &&
+                    r.PublishedAtUtc != null),
+
+                Revisions = c.Revisions
+
+                    // Exclude unpublished proposals.
+
+                    .Where(r =>
+                        r.PublishedVersionNumber != null &&
+                        r.PublishedAtUtc != null)
+
+                    // Latest published version first.
+
+                    .OrderByDescending(r =>
+                        r.PublishedVersionNumber)
+
+                    .Select(r => new CaseRevisionListItemDto
+                    {
+                        RevisionId = r.RevisionId,
+
+                        VersionNumber =
+                            r.PublishedVersionNumber!.Value,
+
+                        Title = r.Title,
+
+                        ModuleId = r.ModuleId,
+
+                        ModuleName = r.Module.Name,
+
+                        PublishedAtUtc =
+                            r.PublishedAtUtc!.Value,
+
+                        IsCurrent =
+                            r.RevisionId ==
+                            c.CurrentPublishedRevisionId,
+
+                        AttachmentCount =
+                            r.Attachments.Count(),
+
+                        // Manager-only information.
+
+                        SubmittedByUserId =
+                            isManager
+                                ? r.SubmittedByUserId
+                                : null,
+
+                        SubmittedByName =
+                            isManager
+                                ? r.SubmittedBy.FullName
+                                : null,
+
+                        SubmittedByEmail =
+                            isManager
+                                ? r.SubmittedBy.Email
+                                : null
+                    })
+
+                    .ToList()
+            })
+
+            .AsSingleQuery()
+            .FirstOrDefaultAsync();
+
+
+        // 4. Handle missing or unpublished cases.
+
+        if (result == null)
+        {
+            return NotFound(new
+            {
+                Message = "Published case not found."
+            });
+        }
+
+
+        // 5. Return published revision history.
+
+        return Ok(result);
+    }
+
+
+    // =====================================================
+    // GET /api/cases/{id}/revisions/{revisionId}
+    // =====================================================
+
+    /// <summary>
+    /// Returns the complete documentation of a specific
+    /// published revision belonging to a case.
+    /// </summary>
+    [HttpGet("{id:int}/revisions/{revisionId:int}")]
+    public async Task<IActionResult> GetRevisionDetails(
+        int id,
+        int revisionId)
+    {
+        // 1. Validate both identifiers.
+
+        if (id <= 0 || revisionId <= 0)
+        {
+            return BadRequest(new
+            {
+                Message = "Invalid case ID or revision ID."
+            });
+        }
+
+
+        // 2. Identify the authenticated user.
+
+        var userId = _userManager.GetUserId(User);
+
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return Unauthorized();
+        }
+
+        var isManager = User.IsInRole("Manager");
+
+
+        // 3. Retrieve the requested published revision.
+
+        var result = await _dbContext.CaseRevisions
+            .AsNoTracking()
+
+            .Where(r =>
+                r.RevisionId == revisionId &&
+                r.CaseId == id &&
+                r.PublishedVersionNumber != null &&
+                r.PublishedAtUtc != null &&
+                r.Case.CurrentPublishedRevisionId != null &&
+                r.Case.CurrentPublishedRevision!
+                    .PublishedVersionNumber != null &&
+                r.Case.CurrentPublishedRevision!
+                    .PublishedAtUtc != null)
+
+            .Select(r => new CaseRevisionDetailsDto
+            {
+                // Case and revision information
+
+                CaseId = r.CaseId,
+
+                RevisionId = r.RevisionId,
+
+                VersionNumber =
+                    r.PublishedVersionNumber!.Value,
+
+                CreatedAtUtc =
+                    r.Case.CreatedAtUtc,
+
+                SubmittedAtUtc =
+                    r.SubmittedAtUtc,
+
+                PublishedAtUtc =
+                    r.PublishedAtUtc!.Value,
+
+                IsOwner =
+                    r.Case.AuthorUserId == userId,
+
+                IsCurrent =
+                    r.RevisionId ==
+                    r.Case.CurrentPublishedRevisionId,
+
+
+                // Module information
+
+                ModuleId = r.ModuleId,
+
+                ModuleName = r.Module.Name,
+
+                ModuleArabicName = r.Module.ArabicName,
+
+
+                // Complete historical documentation
+
+                Title = r.Title,
+
+                ProblemDescription =
+                    r.ProblemDescription,
+
+                ErrorMessage =
+                    r.ErrorMessage,
+
+                RootCause =
+                    r.RootCause,
+
+                TroubleshootingSteps =
+                    r.TroubleshootingSteps,
+
+                Solution =
+                    r.Solution,
+
+                VerificationSteps =
+                    r.VerificationSteps,
+
+                SqlScript =
+                    r.SqlScript,
+
+                CodeExplanation =
+                    r.CodeExplanation,
+
+                ErpVersion =
+                    r.ErpVersion,
+
+                WarningsAndRisks =
+                    r.WarningsAndRisks,
+
+
+                // Historical revision keywords
+
+                Keywords = r.Keywords
+                    .OrderBy(k => k.NormalizedKeyword)
+                    .Select(k =>
+                        k.DisplayKeyword ??
+                        k.NormalizedKeyword)
+                    .ToList(),
+
+
+                // Related published cases
+
+                RelatedCases = r.RelatedCases
+
+                    .Where(rc =>
+                        rc.RelatedCase.CurrentPublishedRevisionId != null &&
+                        rc.RelatedCase.CurrentPublishedRevision!
+                            .PublishedVersionNumber != null &&
+                        rc.RelatedCase.CurrentPublishedRevision!
+                            .PublishedAtUtc != null)
+
+                    .OrderBy(rc => rc.RelatedCaseId)
+
+                    .Select(rc => new RelatedCaseDto
+                    {
+                        CaseId = rc.RelatedCaseId,
+
+                        Title =
+                            rc.RelatedCase
+                                .CurrentPublishedRevision!.Title,
+
+                        ModuleName =
+                            rc.RelatedCase
+                                .CurrentPublishedRevision!
+                                .Module.Name
+                    })
+                    .ToList(),
+
+
+                // Historical attachment metadata only
+
+                Attachments = r.Attachments
+
+                    .OrderBy(a => a.AttachmentId)
+
+                    .Select(a => new AttachmentMetadataDto
+                    {
+                        AttachmentId = a.AttachmentId,
+
+                        DisplayFileName = a.DisplayFileName,
+
+                        ContentType = a.ContentType,
+
+                        SizeBytes = a.SizeBytes,
+
+                        UploadedAtUtc = a.UploadedAtUtc
+                    })
+                    .ToList(),
+
+
+                // Original author - managers only
+
+                AuthorUserId =
+                    isManager
+                        ? r.Case.AuthorUserId
+                        : null,
+
+                AuthorName =
+                    isManager
+                        ? r.Case.Author.FullName
+                        : null,
+
+                AuthorEmail =
+                    isManager
+                        ? r.Case.Author.Email
+                        : null,
+
+
+                // Historical revision submitter
+                // Managers only
+
+                SubmittedByUserId =
+                    isManager
+                        ? r.SubmittedByUserId
+                        : null,
+
+                SubmittedByName =
+                    isManager
+                        ? r.SubmittedBy.FullName
+                        : null,
+
+                SubmittedByEmail =
+                    isManager
+                        ? r.SubmittedBy.Email
+                        : null
+            })
+
+            .AsSplitQuery()
+            .FirstOrDefaultAsync();
+
+
+        // 4. Handle missing, mismatched or
+        // unpublished revisions.
+
+        if (result == null)
+        {
+            return NotFound(new
+            {
+                Message = "Published revision not found."
+            });
+        }
+
+
+        // 5. Return historical documentation.
+
+        return Ok(result);
+    }
+
+
+    // =====================================================
+    // POST /api/cases/{id}/edit-requests
+    // =====================================================
+
+    /// <summary>
+    /// Allows an employee to propose changes to another
+    /// user's published case without publishing the changes.
+    /// </summary>
+    [HttpPost("{id:int}/edit-requests")]
+    [Authorize(Roles = "Employee")]
+    public async Task<IActionResult> CreateEditRequest(
+        int id,
+        [FromBody] CreateEditRequestDto request)
+    {
+        // 1. Validate the case ID.
+
+        if (id <= 0)
+        {
+            return BadRequest(new
+            {
+                Message = "Invalid case ID."
+            });
+        }
+
+
+        // 2. Identify the authenticated employee.
+
+        var userId = _userManager.GetUserId(User);
+
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return Unauthorized();
+        }
+
+        // Managers use direct editing instead.
+
+        if (User.IsInRole("Manager"))
+        {
+            return StatusCode(
+                StatusCodes.Status403Forbidden,
+                new
+                {
+                    Message =
+                        "Managers can directly edit published cases."
+                });
+        }
+
+
+        // 3. Start the database transaction.
+
+        await using var transaction =
+            await _dbContext.Database.BeginTransactionAsync(
+                IsolationLevel.Serializable);
+
+        try
+        {
+            // 4. Retrieve the current published case.
+
+            var existingCase = await _dbContext.Cases
+                .AsNoTracking()
+                .Include(c => c.CurrentPublishedRevision)
+                .FirstOrDefaultAsync(c =>
+                    c.CaseId == id &&
+                    c.CurrentPublishedRevisionId != null &&
+                    c.CurrentPublishedRevision!
+                        .PublishedVersionNumber != null &&
+                    c.CurrentPublishedRevision!
+                        .PublishedAtUtc != null);
+
+            if (existingCase == null)
+            {
+                return NotFound(new
+                {
+                    Message = "Published case not found."
+                });
+            }
+
+
+            // 5. Employees must directly edit their own cases.
+
+            if (existingCase.AuthorUserId == userId)
+            {
+                return StatusCode(
+                    StatusCodes.Status403Forbidden,
+                    new
+                    {
+                        Message =
+                            "You own this case. Use direct editing instead."
+                    });
+            }
+
+            var currentRevision =
+                existingCase.CurrentPublishedRevision!;
+
+
+            // 6. Validate the base revision.
+
+            if (request.BaseRevisionId !=
+                currentRevision.RevisionId)
+            {
+                return Conflict(new
+                {
+                    Message =
+                        "The case has been updated. Reload the latest revision before submitting your proposal.",
+
+                    CurrentRevisionId =
+                        currentRevision.RevisionId,
+
+                    CurrentVersionNumber =
+                        currentRevision.PublishedVersionNumber
+                });
+            }
+
+
+            // 7. Validate the selected module.
+
+            var moduleExists = await _dbContext.Modules
+                .AnyAsync(m =>
+                    m.ModuleId == request.ModuleId &&
+                    m.IsActive);
+
+            if (!moduleExists)
+            {
+                return BadRequest(new
+                {
+                    Message =
+                        "The selected module does not exist or is inactive."
+                });
+            }
+
+
+            // 8. Validate related cases.
+
+            var relatedCaseIds =
+                request.RelatedCaseIds ?? new List<int>();
+
+            if (relatedCaseIds.Contains(id))
+            {
+                return BadRequest(new
+                {
+                    Message =
+                        "A case cannot reference itself as a related case."
+                });
+            }
+
+            if (relatedCaseIds.Count > 0)
+            {
+                var validRelatedCasesCount =
+                    await _dbContext.Cases.CountAsync(c =>
+                        relatedCaseIds.Contains(c.CaseId) &&
+                        c.CurrentPublishedRevisionId != null &&
+                        c.CurrentPublishedRevision!
+                            .PublishedVersionNumber != null &&
+                        c.CurrentPublishedRevision!
+                            .PublishedAtUtc != null);
+
+                if (validRelatedCasesCount !=
+                    relatedCaseIds.Count)
+                {
+                    return BadRequest(new
+                    {
+                        Message =
+                            "One or more related cases do not exist or are not published."
+                    });
+                }
+            }
+
+
+            // 9. Prevent multiple pending edit requests
+            // for the same case.
+
+            var existingPendingRequest =
+                await _dbContext.CaseEditRequests
+                    .AnyAsync(e =>
+                        e.CaseId == id &&
+                        e.Status == CaseEditRequestStatus.Pending);
+
+            if (existingPendingRequest)
+            {
+                return Conflict(new
+                {
+                    Code = "CASE_EDIT_REQUEST_PENDING",
+
+                    Message =
+                        "An edit request has already been submitted " +
+                        "for this case and is awaiting manager review. " +
+                        "You can submit a new request once the " +
+                        "existing request has been reviewed."
+                });
+            }
+
+            var now = DateTime.UtcNow;
+            // 10. Create the unpublished proposed revision.
+
+            var proposedRevision = new CaseRevision
+            {
+                CaseId = existingCase.CaseId,
+
+                SubmittedByUserId = userId,
+
+                SubmittedAtUtc = now,
+
+                // Do not publish the proposal.
+
+                PublishedVersionNumber = null,
+
+                PublishedAtUtc = null,
+
+                Title = request.Title.Trim(),
+
+                ModuleId = request.ModuleId,
+
+                ProblemDescription =
+                    request.ProblemDescription.Trim(),
+
+                TroubleshootingSteps =
+                    request.TroubleshootingSteps.Trim(),
+
+                Solution =
+                    request.Solution.Trim(),
+
+                VerificationSteps =
+                    request.VerificationSteps.Trim(),
+
+                ErrorMessage =
+                    NormalizeOptionalText(request.ErrorMessage),
+
+                RootCause =
+                    NormalizeOptionalText(request.RootCause),
+
+                SqlScript =
+                    NormalizeOptionalText(request.SqlScript),
+
+                CodeExplanation =
+                    NormalizeOptionalText(request.CodeExplanation),
+
+                ErpVersion =
+                    NormalizeOptionalText(request.ErpVersion),
+
+                WarningsAndRisks =
+                    NormalizeOptionalText(request.WarningsAndRisks)
+            };
+
+
+            // 11. Add the proposed keywords.
+
+            foreach (var keyword in request.Keywords)
+            {
+                var displayKeyword = keyword.Trim();
+
+                proposedRevision.Keywords.Add(
+                    new CaseRevisionKeyword
+                    {
+                        DisplayKeyword = displayKeyword,
+
+                        NormalizedKeyword =
+                            displayKeyword.ToUpperInvariant()
+                    });
+            }
+
+
+            // 12. Add proposed related cases.
+
+            foreach (var relatedCaseId in relatedCaseIds)
+            {
+                proposedRevision.RelatedCases.Add(
+                    new CaseRevisionRelatedCase
+                    {
+                        RelatedCaseId = relatedCaseId
+                    });
+            }
+
+
+            // 13. Insert the proposed revision.
+
+            _dbContext.CaseRevisions.Add(proposedRevision);
+
+            await _dbContext.SaveChangesAsync();
+
+
+            // 14. Preserve attachments from the base revision.
+
+            await _dbContext.Database.ExecuteSqlInterpolatedAsync(
+                $@"
+            INSERT INTO Attachments
+            (
+                RevisionId,
+                FileContent,
+                DisplayFileName,
+                ContentType,
+                SizeBytes,
+                UploadedByUserId,
+                UploadedAtUtc,
+                Checksum
+            )
+            SELECT
+                {proposedRevision.RevisionId},
+                FileContent,
+                DisplayFileName,
+                ContentType,
+                SizeBytes,
+                UploadedByUserId,
+                UploadedAtUtc,
+                Checksum
+            FROM Attachments
+            WHERE RevisionId = {currentRevision.RevisionId};
+            ");
+
+
+            // 15. Create the pending edit request.
+
+            var editRequest = new CaseEditRequest
+            {
+                CaseId = existingCase.CaseId,
+
+                RequestedByUserId = userId,
+
+                BaseRevisionId =
+                    currentRevision.RevisionId,
+
+                ProposedRevisionId =
+                    proposedRevision.RevisionId,
+
+                Status =
+                    CaseEditRequestStatus.Pending,
+
+                SubmittedAtUtc = now,
+
+                ReviewedByUserId = null,
+
+                ReviewedAtUtc = null,
+
+                DecisionNote = null
+            };
+
+            _dbContext.CaseEditRequests.Add(editRequest);
+
+            await _dbContext.SaveChangesAsync();
+
+
+            // 16. Record the submission in AuditLogs.
+
+            _dbContext.AuditLogs.Add(new AuditLog
+            {
+                ActorUserId = userId,
+
+                Action = "EditRequestSubmitted",
+
+                TargetType = "CaseEditRequest",
+
+                TargetId =
+                    editRequest.EditRequestId.ToString(),
+
+                Outcome = "Success",
+
+                OccurredAtUtc = now,
+
+                Metadata =
+                    $"Case: {existingCase.CaseId}; " +
+                    $"Base revision: {currentRevision.RevisionId}; " +
+                    $"Proposed revision: {proposedRevision.RevisionId}."
+            });
+
+            await _dbContext.SaveChangesAsync();
+
+
+            // 17. Commit the transaction.
+            // The current published revision is unchanged.
+
+            await transaction.CommitAsync();
+
+
+            // 18. Return the created edit request.
+
+            return StatusCode(
+                StatusCodes.Status201Created,
+                new CreateEditRequestResponseDto
+                {
+                    EditRequestId =
+                        editRequest.EditRequestId,
+
+                    CaseId =
+                        editRequest.CaseId,
+
+                    BaseRevisionId =
+                        editRequest.BaseRevisionId,
+
+                    ProposedRevisionId =
+                        editRequest.ProposedRevisionId,
+
+                    Title =
+                        proposedRevision.Title,
+
+                    Status =
+                        editRequest.Status.ToString(),
+
+                    SubmittedAtUtc =
+                        editRequest.SubmittedAtUtc,
+
+                    Message =
+                        "Edit request submitted successfully for manager review."
+                });
+        }
+
+        // Handle duplicate database records.
+
+        catch (DbUpdateException ex)
+            when (
+                ex.InnerException is SqlException sqlException &&
+                sqlException.Number is 2601 or 2627)
+        {
+            await transaction.RollbackAsync();
+
+            return Conflict(new
+            {
+                Message =
+                    "The submission conflicts with an existing database record."
+            });
+        }
+
+        // Handle SQL Server concurrency deadlocks.
+
+        catch (Exception ex)
+            when (
+                ex is SqlException { Number: 1205 } ||
+                ex.InnerException is SqlException { Number: 1205 })
+        {
+            return Conflict(new
+            {
+                Message =
+                    "A concurrent operation interrupted the submission. Reload the case and try again."
+            });
+        }
+    }
+
+
+
 
 
 

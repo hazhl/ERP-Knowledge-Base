@@ -143,7 +143,7 @@ Employees enter at least one keyword. The API trims and normalizes terms before 
 
 ## 5. Edit requests and publication
 
-An employee proposing an edit to another user's case creates an unpublished revision. An edit request records who proposed it and how the manager decided. An original author or active manager may instead directly publish a new revision; a manager does not require another manager's approval. Direct edits preserve the original `AuthorUserId` and previous snapshots, and record the editor in `SubmittedByUserId`.
+An employee proposing an edit to another user's case creates an unpublished revision. An edit request records who proposed it and how the manager decided. An original author may directly publish a new revision even while a request is pending. An active manager may directly edit another user's case only if no request is pending; another manager's approval is not required. Manager owners retain ownership privileges. Direct edits preserve the original `AuthorUserId` and previous snapshots, and record the editor in `SubmittedByUserId`.
 
 | `CaseEditRequests` column | Purpose |
 |---|---|
@@ -160,7 +160,7 @@ An employee proposing an edit to another user's case creates an unpublished revi
 
 ### In-app review and notifications
 
-The manager queue queries pending `CaseEditRequests`. **Review request** loads `BaseRevisionId` and `ProposedRevisionId` for the side-by-side comparison. A stale base blocks approval.
+The manager queue queries pending `CaseEditRequests`. **Review request** loads `BaseRevisionId` and `ProposedRevisionId` for the side-by-side comparison. A stale base blocks approval. The outdated request remains pending until a manager rejects it with explanatory feedback.
 
 | `Notifications` column | Purpose |
 |---|---|
@@ -196,14 +196,14 @@ For a direct manager edit of another user's case, publish the revision, copy ret
 | A manager approves while version 2 is still current | The proposal becomes published version 3. The current pointer, review decision, notification, and audit event are written in one transaction. | Version 3 |
 | A manager directly corrects the case | A new version 4 records the manager as submitter, preserves the original owner, and creates a manager-update audit event and owner notification referencing version 4. | Version 4; the owner receives a private notification. |
 
-Rejection records the feedback, notifies the requester, preserves the proposed revision for authorized review and leaves the published version available. If the published version changes while a request is pending, the API blocks approval. The requester can submit an updated proposal based on the current version.
+Rejection records the feedback, notifies the requester, preserves the proposed revision for authorized review and leaves the published version available. If the published version changes while a request is pending, the API blocks approval. After rejection with feedback, the requester can submit an updated proposal based on the current version.
 
 ### Database and API rules
 
 - Enforce same-case references for the current, base, and proposed revisions using composite FKs to the alternate key (`CaseId`, `RevisionId`).
 - Use a filtered unique index on (`CaseId`, `PublishedVersionNumber`) for rows with a published version number.
 - Preserve the submitted content, keywords, related links, and attachment associations as a snapshot. Publication updates the revision's publication fields.
-- Conditionally update the edit request only if its status is still Pending. If the update affects zero rows, roll back the decision transaction. Approval also checks the base revision and uses the case’s `RowVersion` to protect publication. Direct edits by owners and managers compare the submitted base revision with the current revision and use the same case concurrency protection. A manager's direct edit can make pending proposals stale; approval must be blocked until an updated proposal is submitted.
+- Conditionally update the edit request only if its status is still Pending. If the update affects zero rows, roll back the decision transaction. Approval also checks the base revision and uses the case’s `RowVersion` to protect publication. Direct edits by owners and managers compare the submitted base revision with the current revision and use the same case concurrency protection. An original author's direct edit can make a pending proposal stale. Non-owner manager edits are blocked while pending; stale requests must be rejected with feedback before another proposal can be submitted.
 - Read current case content through `CurrentPublishedRevisionId`. Search only current published revisions. Published history includes earlier published versions.
 - Restrict deletes where user, case, and revision references preserve history. Store timestamps in UTC.
 
@@ -219,7 +219,7 @@ Case and search responses return attachment metadata. When an employee opens a c
 
 ### Author anonymity
 
-The API checks `AuthorUserId` to determine ownership. Direct editing is permitted to the original owner or an active manager; employees cannot directly edit another user's case. Employee case responses omit author and contributor names, emails, and user IDs, including when a manager contributed a revision. The rule applies to case lists, search, published history, and attachment metadata. Employees can see whether they own a case. Authorized managers can access identities for review and auditing.
+The API checks `AuthorUserId` to determine ownership. Direct editing is permitted to the original owner or an active manager when no request is pending on another user's case; employees cannot directly edit another user's case. Employee case responses omit author and contributor names, emails, and user IDs, including when a manager contributed a revision. The rule applies to case lists, search, published history, and attachment metadata. Employees can see whether they own a case. Authorized managers can access identities for review and auditing.
 
 ### Audit logs
 
@@ -242,3 +242,11 @@ Audit registrations, account decisions, deactivations, case publications, edit p
 - [ ] Historical revisions show their own keywords, related cases, and attachments.
 - [ ] Case, history, search, and attachment responses preserve author anonymity for employees.
 - [ ] Arabic text and SQL snippets display correctly. Downloads follow revision permissions.
+
+## Additional database decisions â€” pending-request protection (2026-12-07)
+
+- EF Core configures UX_CaseEditRequests_Pending as a filtered unique index on CaseId with filter [Status] = 'Pending'. Approved and rejected request history is unaffected. The migration must be included with the backend changes.
+- Submission writes the proposed revision (PublishedVersionNumber and PublishedAtUtc both NULL), keywords, related links, copied attachment bytes and metadata, pending request and EditRequestSubmitted audit event in a single serializable transaction. Failure rolls back all writes and leaves CurrentPublishedRevisionId unchanged.
+- Non-owner manager edits check for pending requests within their publication transaction. Original authors retain direct editing rights. Outdated requests remain Pending until rejected with feedback. IsOutdated is calculated by comparing BaseRevisionId with CurrentPublishedRevisionId for pending requests; no extra persisted status or column is required.
+- Employee request listing scopes by RequestedByUserId, optionally filters Status, and sorts by SubmittedAtUtc descending then EditRequestId descending before pagination. Published historical detail validates both CaseId and RevisionId and excludes unpublished revisions. Related-case associations retain historical IDs; their displayed titles and modules are current.
+- Verification includes the filtered unique index, cross-employee and simultaneous submissions, no orphan revisions on failure, attachment byte preservation, blocked manager edits, owner edits during pending requests, stale rejection and private request retrieval.

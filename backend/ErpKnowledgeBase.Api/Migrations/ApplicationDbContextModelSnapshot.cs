@@ -193,8 +193,6 @@ namespace ErpKnowledgeBase.Api.Migrations
                     b.HasIndex("ProposedRevisionId")
                         .IsUnique();
 
-                    b.HasIndex("RequestedByUserId");
-
                     b.HasIndex("ReviewedByUserId");
 
                     b.HasIndex("CaseId", "BaseRevisionId");
@@ -202,6 +200,11 @@ namespace ErpKnowledgeBase.Api.Migrations
                     b.HasIndex("CaseId", "ProposedRevisionId");
 
                     b.HasIndex("Status", "SubmittedAtUtc");
+
+                    b.HasIndex("RequestedByUserId", "CaseId", "BaseRevisionId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_CaseEditRequests_Pending")
+                        .HasFilter("[Status] = 'Pending'");
 
                     b.ToTable("CaseEditRequests", null, t =>
                         {

@@ -316,6 +316,16 @@ public class ApplicationDbContext : IdentityDbContext<User>
             // A proposed revision can belong to only one edit request.
             entity.HasIndex(e => e.ProposedRevisionId).IsUnique();
             entity.HasIndex(e => new { e.Status, e.SubmittedAtUtc });
+
+
+            // Allow only one pending edit request per case,
+            // regardless of the employee or base revision.
+
+            entity.HasIndex(e => e.CaseId)
+                .HasDatabaseName("UX_CaseEditRequests_Pending")
+                .IsUnique()
+                .HasFilter("[Status] = 'Pending'");
+
         });
 
 
