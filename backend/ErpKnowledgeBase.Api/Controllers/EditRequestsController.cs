@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ErpKnowledgeBase.Api.DTOs.Cases;
 
 namespace ErpKnowledgeBase.Api.Controllers;
 
@@ -232,4 +233,354 @@ public class EditRequestsController : ControllerBase
                 page < totalPages
         });
     }
+
+
+    // =====================================================
+    // GET /api/edit-requests/{id}
+    // =====================================================
+
+    /// <summary>
+    /// Returns a specific edit request and its complete
+    /// documentation to the employee who submitted it.
+    /// </summary>
+    [HttpGet("{id:int}")]
+    [Authorize(Roles = "Employee")]
+    public async Task<IActionResult> GetMyEditRequestDetails(
+        int id)
+    {
+        // 1. Validate the edit request ID.
+
+        if (id <= 0)
+        {
+            return BadRequest(new
+            {
+                Message = "Invalid edit request ID."
+            });
+        }
+
+
+        // 2. Identify the authenticated employee.
+
+        var userId = _userManager.GetUserId(User);
+
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return Unauthorized();
+        }
+
+        if (User.IsInRole("Manager"))
+        {
+            return Forbid();
+        }
+
+
+        // 3. Retrieve the request only if it belongs
+        // to the authenticated employee.
+
+        var result = await _dbContext.CaseEditRequests
+            .AsNoTracking()
+
+            .Where(e =>
+                e.EditRequestId == id &&
+                e.RequestedByUserId == userId)
+
+            .Select(e => new EditRequestDetailsDto
+            {
+                // Request summary
+
+                EditRequestId = e.EditRequestId,
+
+                CaseId = e.CaseId,
+
+                CurrentCaseTitle =
+                    e.Case.CurrentPublishedRevision != null
+                        ? e.Case.CurrentPublishedRevision.Title
+                        : e.BaseRevision.Title,
+
+                ProposedTitle =
+                    e.ProposedRevision.Title,
+
+                BaseRevisionId =
+                    e.BaseRevisionId,
+
+                BaseVersionNumber =
+                    e.BaseRevision.PublishedVersionNumber!.Value,
+
+                ProposedRevisionId =
+                    e.ProposedRevisionId,
+
+                CurrentRevisionId =
+                    e.Case.CurrentPublishedRevisionId,
+
+                CurrentVersionNumber =
+                    e.Case.CurrentPublishedRevision != null
+                        ? e.Case.CurrentPublishedRevision
+                            .PublishedVersionNumber
+                        : null,
+
+                Status = e.Status.ToString(),
+
+                IsOutdated =
+                    e.Status == CaseEditRequestStatus.Pending &&
+                    e.BaseRevisionId !=
+                        e.Case.CurrentPublishedRevisionId,
+
+                SubmittedAtUtc = e.SubmittedAtUtc,
+
+                ReviewedAtUtc = e.ReviewedAtUtc,
+
+                DecisionNote = e.DecisionNote,
+
+
+                // Original published snapshot
+
+                BaseRevision = new RevisionSnapshotDto
+                {
+                    RevisionId =
+                        e.BaseRevision.RevisionId,
+
+                    PublishedVersionNumber =
+                        e.BaseRevision.PublishedVersionNumber,
+
+                    PublishedAtUtc =
+                        e.BaseRevision.PublishedAtUtc,
+
+                    SubmittedAtUtc =
+                        e.BaseRevision.SubmittedAtUtc,
+
+                    ModuleId =
+                        e.BaseRevision.ModuleId,
+
+                    ModuleName =
+                        e.BaseRevision.Module.Name,
+
+                    ModuleArabicName =
+                        e.BaseRevision.Module.ArabicName,
+
+                    Title =
+                        e.BaseRevision.Title,
+
+                    ProblemDescription =
+                        e.BaseRevision.ProblemDescription,
+
+                    ErrorMessage =
+                        e.BaseRevision.ErrorMessage,
+
+                    RootCause =
+                        e.BaseRevision.RootCause,
+
+                    TroubleshootingSteps =
+                        e.BaseRevision.TroubleshootingSteps,
+
+                    Solution =
+                        e.BaseRevision.Solution,
+
+                    VerificationSteps =
+                        e.BaseRevision.VerificationSteps,
+
+                    SqlScript =
+                        e.BaseRevision.SqlScript,
+
+                    CodeExplanation =
+                        e.BaseRevision.CodeExplanation,
+
+                    ErpVersion =
+                        e.BaseRevision.ErpVersion,
+
+                    WarningsAndRisks =
+                        e.BaseRevision.WarningsAndRisks,
+
+                    Keywords =
+                        e.BaseRevision.Keywords
+                            .OrderBy(k => k.NormalizedKeyword)
+                            .Select(k =>
+                                k.DisplayKeyword ??
+                                k.NormalizedKeyword)
+                            .ToList(),
+
+                    RelatedCases =
+                        e.BaseRevision.RelatedCases
+                            .Where(rc =>
+                                rc.RelatedCase
+                                    .CurrentPublishedRevisionId != null &&
+                                rc.RelatedCase
+                                    .CurrentPublishedRevision!
+                                    .PublishedVersionNumber != null &&
+                                rc.RelatedCase
+                                    .CurrentPublishedRevision!
+                                    .PublishedAtUtc != null)
+
+                            .OrderBy(rc => rc.RelatedCaseId)
+
+                            .Select(rc => new RelatedCaseDto
+                            {
+                                CaseId = rc.RelatedCaseId,
+
+                                Title =
+                                    rc.RelatedCase
+                                        .CurrentPublishedRevision!.Title,
+
+                                ModuleName =
+                                    rc.RelatedCase
+                                        .CurrentPublishedRevision!
+                                        .Module.Name
+                            })
+                            .ToList(),
+
+                    Attachments =
+                        e.BaseRevision.Attachments
+                            .OrderBy(a => a.AttachmentId)
+
+                            .Select(a => new AttachmentMetadataDto
+                            {
+                                AttachmentId = a.AttachmentId,
+
+                                DisplayFileName = a.DisplayFileName,
+
+                                ContentType = a.ContentType,
+
+                                SizeBytes = a.SizeBytes,
+
+                                UploadedAtUtc = a.UploadedAtUtc
+                            })
+                            .ToList()
+                },
+
+
+                // Employee's proposed snapshot
+
+                ProposedRevision = new RevisionSnapshotDto
+                {
+                    RevisionId =
+                        e.ProposedRevision.RevisionId,
+
+                    PublishedVersionNumber =
+                        e.ProposedRevision.PublishedVersionNumber,
+
+                    PublishedAtUtc =
+                        e.ProposedRevision.PublishedAtUtc,
+
+                    SubmittedAtUtc =
+                        e.ProposedRevision.SubmittedAtUtc,
+
+                    ModuleId =
+                        e.ProposedRevision.ModuleId,
+
+                    ModuleName =
+                        e.ProposedRevision.Module.Name,
+
+                    ModuleArabicName =
+                        e.ProposedRevision.Module.ArabicName,
+
+                    Title =
+                        e.ProposedRevision.Title,
+
+                    ProblemDescription =
+                        e.ProposedRevision.ProblemDescription,
+
+                    ErrorMessage =
+                        e.ProposedRevision.ErrorMessage,
+
+                    RootCause =
+                        e.ProposedRevision.RootCause,
+
+                    TroubleshootingSteps =
+                        e.ProposedRevision.TroubleshootingSteps,
+
+                    Solution =
+                        e.ProposedRevision.Solution,
+
+                    VerificationSteps =
+                        e.ProposedRevision.VerificationSteps,
+
+                    SqlScript =
+                        e.ProposedRevision.SqlScript,
+
+                    CodeExplanation =
+                        e.ProposedRevision.CodeExplanation,
+
+                    ErpVersion =
+                        e.ProposedRevision.ErpVersion,
+
+                    WarningsAndRisks =
+                        e.ProposedRevision.WarningsAndRisks,
+
+                    Keywords =
+                        e.ProposedRevision.Keywords
+                            .OrderBy(k => k.NormalizedKeyword)
+                            .Select(k =>
+                                k.DisplayKeyword ??
+                                k.NormalizedKeyword)
+                            .ToList(),
+
+                    RelatedCases =
+                        e.ProposedRevision.RelatedCases
+                            .Where(rc =>
+                                rc.RelatedCase
+                                    .CurrentPublishedRevisionId != null &&
+                                rc.RelatedCase
+                                    .CurrentPublishedRevision!
+                                    .PublishedVersionNumber != null &&
+                                rc.RelatedCase
+                                    .CurrentPublishedRevision!
+                                    .PublishedAtUtc != null)
+
+                            .OrderBy(rc => rc.RelatedCaseId)
+
+                            .Select(rc => new RelatedCaseDto
+                            {
+                                CaseId = rc.RelatedCaseId,
+
+                                Title =
+                                    rc.RelatedCase
+                                        .CurrentPublishedRevision!.Title,
+
+                                ModuleName =
+                                    rc.RelatedCase
+                                        .CurrentPublishedRevision!
+                                        .Module.Name
+                            })
+                            .ToList(),
+
+                    Attachments =
+                        e.ProposedRevision.Attachments
+                            .OrderBy(a => a.AttachmentId)
+
+                            .Select(a => new AttachmentMetadataDto
+                            {
+                                AttachmentId = a.AttachmentId,
+
+                                DisplayFileName = a.DisplayFileName,
+
+                                ContentType = a.ContentType,
+
+                                SizeBytes = a.SizeBytes,
+
+                                UploadedAtUtc = a.UploadedAtUtc
+                            })
+                            .ToList()
+                }
+            })
+
+            .AsSplitQuery()
+            .FirstOrDefaultAsync();
+
+
+        // 4. Handle missing or unauthorized requests.
+
+        if (result == null)
+        {
+            return NotFound(new
+            {
+                Message = "Edit request not found."
+            });
+        }
+
+
+        // 5. Return the complete request.
+
+        return Ok(result);
+    }
+
+
 }

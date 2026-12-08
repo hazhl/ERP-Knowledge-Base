@@ -1,0 +1,411 @@
+[1mdiff --git a/backend/ErpKnowledgeBase.Api/Controllers/CasesController.cs b/backend/ErpKnowledgeBase.Api/Controllers/CasesController.cs[m
+[1mindex 71e948f..21dc4b1 100644[m
+[1m--- a/backend/ErpKnowledgeBase.Api/Controllers/CasesController.cs[m
+[1m+++ b/backend/ErpKnowledgeBase.Api/Controllers/CasesController.cs[m
+[36m@@ -218,8 +218,10 @@[m [mpublic class CasesController : ControllerBase[m
+ [m
+             // 12. Return the result without exposing authorship.[m
+ [m
+[31m-            return StatusCode([m
+[31m-                StatusCodes.Status201Created,[m
+[32m+[m
+[32m+[m[32m            return CreatedAtAction([m
+[32m+[m[32m                nameof(GetCaseDetails),[m
+[32m+[m[32m                new { id = newCase.CaseId },[m
+                 new[m
+                 {[m
+                     newCase.CaseId,[m
+[36m@@ -236,6 +238,7 @@[m [mpublic class CasesController : ControllerBase[m
+                     Message = "Case created and published successfully."[m
+                 });[m
+         }[m
+[32m+[m
+         catch (DbUpdateException ex)[m
+             when (ex.InnerException is SqlException sqlException &&[m
+                   sqlException.Number is 2601 or 2627)[m
+[36m@@ -419,6 +422,234 @@[m [mpublic class CasesController : ControllerBase[m
+     }[m
+ [m
+ [m
+[32m+[m[32m    // =====================================================[m
+[32m+[m[32m    // GET /api/cases/{id}[m
+[32m+[m[32m    // =====================================================[m
+[32m+[m
+[32m+[m[32m    /// <summary>[m
+[32m+[m[32m    /// Returns the complete documentation of the[m
+[32m+[m[32m    /// current published revision of a case.[m
+[32m+[m[32m    /// </summary>[m
+[32m+[m[32m    [HttpGet("{id:int}")][m
+[32m+[m[32m    public async Task<IActionResult> GetCaseDetails(int id)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        // 1. Validate the case ID.[m
+[32m+[m
+[32m+[m[32m        if (id <= 0)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            return BadRequest(new[m
+[32m+[m[32m            {[m
+[32m+[m[32m                Message = "Invalid case ID."[m
+[32m+[m[32m            });[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        // 2. Identify the authenticated user.[m
+[32m+[m
+[32m+[m[32m        var userId = _userManager.GetUserId(User);[m
+[32m+[m
+[32m+[m[32m        if (string.IsNullOrWhiteSpace(userId))[m
+[32m+[m[32m        {[m
+[32m+[m[32m            return Unauthorized();[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        var isManager = User.IsInRole("Manager");[m
+[32m+[m
+[32m+[m[32m        // 3. Retrieve the current published revision.[m
+[32m+[m
+[32m+[m[32m        var result = await _dbContext.Cases[m
+[32m+[m[32m            .AsNoTracking()[m
+[32m+[m
+[32m+[m[32m            .Where(c =>[m
+[32m+[m[32m                c.CaseId == id &&[m
+[32m+[m[32m                c.CurrentPublishedRevisionId != null &&[m
+[32m+[m[32m                c.CurrentPublishedRevision![m
+[32m+[m[32m                    .PublishedVersionNumber != null &&[m
+[32m+[m[32m                c.CurrentPublishedRevision![m
+[32m+[m[32m                    .PublishedAtUtc != null)[m
+[32m+[m
+[32m+[m[32m            .Select(c => new CaseDetailsDto[m
+[32m+[m[32m            {[m
+[32m+[m[32m                // Case and revision information[m
+[32m+[m
+[32m+[m[32m                CaseId = c.CaseId,[m
+[32m+[m
+[32m+[m[32m                RevisionId =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.RevisionId,[m
+[32m+[m
+[32m+[m[32m                VersionNumber =[m
+[32m+[m[32m                    c.CurrentPublishedRevision![m
+[32m+[m[32m                        .PublishedVersionNumber!.Value,[m
+[32m+[m
+[32m+[m[32m                CreatedAtUtc = c.CreatedAtUtc,[m
+[32m+[m
+[32m+[m[32m                PublishedAtUtc =[m
+[32m+[m[32m                    c.CurrentPublishedRevision![m
+[32m+[m[32m                        .PublishedAtUtc!.Value,[m
+[32m+[m
+[32m+[m[32m                IsOwner = c.AuthorUserId == userId,[m
+[32m+[m
+[32m+[m
+[32m+[m[32m                // Module information[m
+[32m+[m
+[32m+[m[32m                ModuleId =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.ModuleId,[m
+[32m+[m
+[32m+[m[32m                ModuleName =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.Module.Name,[m
+[32m+[m
+[32m+[m[32m                ModuleArabicName =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.Module.ArabicName,[m
+[32m+[m
+[32m+[m
+[32m+[m[32m                // Complete documentation[m
+[32m+[m
+[32m+[m[32m                Title =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.Title,[m
+[32m+[m
+[32m+[m[32m                ProblemDescription =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.ProblemDescription,[m
+[32m+[m
+[32m+[m[32m                ErrorMessage =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.ErrorMessage,[m
+[32m+[m
+[32m+[m[32m                RootCause =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.RootCause,[m
+[32m+[m
+[32m+[m[32m                TroubleshootingSteps =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.TroubleshootingSteps,[m
+[32m+[m
+[32m+[m[32m                Solution =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.Solution,[m
+[32m+[m
+[32m+[m[32m                VerificationSteps =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.VerificationSteps,[m
+[32m+[m
+[32m+[m[32m                SqlScript =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.SqlScript,[m
+[32m+[m
+[32m+[m[32m                CodeExplanation =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.CodeExplanation,[m
+[32m+[m
+[32m+[m[32m                ErpVersion =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.ErpVersion,[m
+[32m+[m
+[32m+[m[32m                WarningsAndRisks =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.WarningsAndRisks,[m
+[32m+[m
+[32m+[m
+[32m+[m[32m                // Search keywords[m
+[32m+[m
+[32m+[m[32m                Keywords =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.Keywords[m
+[32m+[m[32m                        .OrderBy(k => k.NormalizedKeyword)[m
+[32m+[m[32m                        .Select(k =>[m
+[32m+[m[32m                            k.DisplayKeyword ??[m
+[32m+[m[32m                            k.NormalizedKeyword)[m
+[32m+[m[32m                        .ToList(),[m
+[32m+[m
+[32m+[m
+[32m+[m[32m                // Related published cases[m
+[32m+[m
+[32m+[m[32m                RelatedCases =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.RelatedCases[m
+[32m+[m
+[32m+[m[32m                        .Where(rc =>[m
+[32m+[m[32m                            rc.RelatedCase.CurrentPublishedRevisionId != null &&[m
+[32m+[m[32m                            rc.RelatedCase.CurrentPublishedRevision![m
+[32m+[m[32m                                .PublishedVersionNumber != null &&[m
+[32m+[m[32m                            rc.RelatedCase.CurrentPublishedRevision![m
+[32m+[m[32m                                .PublishedAtUtc != null)[m
+[32m+[m
+[32m+[m[32m                        .OrderBy(rc => rc.RelatedCaseId)[m
+[32m+[m
+[32m+[m[32m                        .Select(rc => new RelatedCaseDto[m
+[32m+[m[32m                        {[m
+[32m+[m[32m                            CaseId = rc.RelatedCaseId,[m
+[32m+[m
+[32m+[m[32m                            Title =[m
+[32m+[m[32m                                rc.RelatedCase[m
+[32m+[m[32m                                    .CurrentPublishedRevision!.Title,[m
+[32m+[m
+[32m+[m[32m                            ModuleName =[m
+[32m+[m[32m                                rc.RelatedCase[m
+[32m+[m[32m                                    .CurrentPublishedRevision![m
+[32m+[m[32m                                    .Module.Name[m
+[32m+[m[32m                        })[m
+[32m+[m[32m                        .ToList(),[m
+[32m+[m
+[32m+[m
+[32m+[m[32m                // Attachment metadata only[m
+[32m+[m
+[32m+[m[32m                Attachments =[m
+[32m+[m[32m                    c.CurrentPublishedRevision!.Attachments[m
+[32m+[m
+[32m+[m[32m                        .OrderBy(a => a.AttachmentId)[m
+[32m+[m
+[32m+[m[32m                        .Select(a => new AttachmentMetadataDto[m
+[32m+[m[32m                        {[m
+[32m+[m[32m                            AttachmentId = a.AttachmentId,[m
+[32m+[m
+[32m+[m[32m                            DisplayFileName = a.DisplayFileName,[m
+[32m+[m
+[32m+[m[32m                            ContentType = a.ContentType,[m
+[32m+[m
+[32m+[m[32m                            SizeBytes = a.SizeBytes,[m
+[32m+[m
+[32m+[m[32m                            UploadedAtUtc = a.UploadedAtUtc[m
+[32m+[m[32m                        })[m
+[32m+[m[32m                        .ToList(),[m
+[32m+[m
+[32m+[m
+[32m+[m[32m                // Original author - managers only[m
+[32m+[m
+[32m+[m[32m                AuthorUserId =[m
+[32m+[m[32m                    isManager ? c.AuthorUserId : null,[m
+[32m+[m
+[32m+[m[32m                AuthorName =[m
+[32m+[m[32m                    isManager ? c.Author.FullName : null,[m
+[32m+[m
+[32m+[m[32m                AuthorEmail =[m
+[32m+[m[32m                    isManager ? c.Author.Email : null,[m
+[32m+[m
+[32m+[m
+[32m+[m[32m                // Current revision author - managers only[m
+[32m+[m
+[32m+[m[32m                SubmittedByUserId =[m
+[32m+[m[32m                    isManager[m
+[32m+[m[32m                        ? c.CurrentPublishedRevision!.SubmittedByUserId[m
+[32m+[m[32m                        : null,[m
+[32m+[m
+[32m+[m[32m                SubmittedByName =[m
+[32m+[m[32m                    isManager[m
+[32m+[m[32m                        ? c.CurrentPublishedRevision!.SubmittedBy.FullName[m
+[32m+[m[32m                        : null,[m
+[32m+[m
+[32m+[m[32m                SubmittedByEmail =[m
+[32m+[m[32m                    isManager[m
+[32m+[m[32m                        ? c.CurrentPublishedRevision!.SubmittedBy.Email[m
+[32m+[m[32m                        : null[m
+[32m+[m[32m            })[m
+[32m+[m
+[32m+[m[32m            .AsSplitQuery()[m
+[32m+[m[32m            .FirstOrDefaultAsync();[m
+[32m+[m
+[32m+[m[32m        // 4. Handle missing or unpublished cases.[m
+[32m+[m
+[32m+[m[32m        if (result == null)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            return NotFound(new[m
+[32m+[m[32m            {[m
+[32m+[m[32m                Message = "Published case not found."[m
+[32m+[m[32m            });[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        // 5. Return complete case documentation.[m
+[32m+[m
+[32m+[m[32m        return Ok(result);[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m
+[32m+[m
+     // =====================================================[m
+     // HELPER METHODS[m
+     // =====================================================[m
+[1mdiff --git a/backend/ErpKnowledgeBase.Api/DTOs/Cases/AttachmentMetadataDto.cs b/backend/ErpKnowledgeBase.Api/DTOs/Cases/AttachmentMetadataDto.cs[m
+[1mnew file mode 100644[m
+[1mindex 0000000..c49f322[m
+[1m--- /dev/null[m
+[1m+++ b/backend/ErpKnowledgeBase.Api/DTOs/Cases/AttachmentMetadataDto.cs[m
+[36m@@ -0,0 +1,21 @@[m
+[32m+[m
+[32m+[m[32mnamespace ErpKnowledgeBase.Api.DTOs.Cases;[m
+[32m+[m
+[32m+[m[32m/// <summary>[m
+[32m+[m[32m/// Represents attachment information without[m
+[32m+[m[32m/// returning the actual binary file content.[m
+[32m+[m[32m/// </summary>[m
+[32m+[m[32mpublic class AttachmentMetadataDto[m
+[32m+[m[32m{[m
+[32m+[m[32m    public int AttachmentId { get; set; }[m
+[32m+[m
+[32m+[m[32m    public string DisplayFileName { get; set; }[m
+[32m+[m[32m        = string.Empty;[m
+[32m+[m
+[32m+[m[32m    public string ContentType { get; set; }[m
+[32m+[m[32m        = string.Empty;[m
+[32m+[m
+[32m+[m[32m    public long SizeBytes { get; set; }[m
+[32m+[m
+[32m+[m[32m    public DateTime UploadedAtUtc { get; set; }[m
+[32m+[m[32m}[m
+[1mdiff --git a/backend/ErpKnowledgeBase.Api/DTOs/Cases/CaseDetailsDto.cs b/backend/ErpKnowledgeBase.Api/DTOs/Cases/CaseDetailsDto.cs[m
+[1mnew file mode 100644[m
+[1mindex 0000000..f4e796f[m
+[1m--- /dev/null[m
+[1m+++ b/backend/ErpKnowledgeBase.Api/DTOs/Cases/CaseDetailsDto.cs[m
+[36m@@ -0,0 +1,98 @@[m
+[32m+[m
+[32m+[m[32musing System.Text.Json.Serialization;[m
+[32m+[m
+[32m+[m[32mnamespace ErpKnowledgeBase.Api.DTOs.Cases;[m
+[32m+[m
+[32m+[m[32m/// <summary>[m
+[32m+[m[32m/// Represents the complete documentation of[m
+[32m+[m[32m/// a case's current published revision.[m
+[32m+[m[32m/// </summary>[m
+[32m+[m[32mpublic class CaseDetailsDto[m
+[32m+[m[32m{[m
+[32m+[m[32m    // Case and revision information[m
+[32m+[m
+[32m+[m[32m    public int CaseId { get; set; }[m
+[32m+[m
+[32m+[m[32m    public int RevisionId { get; set; }[m
+[32m+[m
+[32m+[m[32m    public int VersionNumber { get; set; }[m
+[32m+[m
+[32m+[m[32m    public DateTime CreatedAtUtc { get; set; }[m
+[32m+[m
+[32m+[m[32m    public DateTime PublishedAtUtc { get; set; }[m
+[32m+[m
+[32m+[m[32m    public bool IsOwner { get; set; }[m
+[32m+[m
+[32m+[m
+[32m+[m[32m    // Module information[m
+[32m+[m
+[32m+[m[32m    public int ModuleId { get; set; }[m
+[32m+[m
+[32m+[m[32m    public string ModuleName { get; set; } = string.Empty;[m
+[32m+[m
+[32m+[m[32m    public string? ModuleArabicName { get; set; }[m
+[32m+[m
+[32m+[m
+[32m+[m[32m    // Complete case documentation[m
+[32m+[m
+[32m+[m[32m    public string Title { get; set; } = string.Empty;[m
+[32m+[m
+[32m+[m[32m    public string ProblemDescription { get; set; }[m
+[32m+[m[32m        = string.Empty;[m
+[32m+[m
+[32m+[m[32m    public string? ErrorMessage { get; set; }[m
+[32m+[m
+[32m+[m[32m    public string? RootCause { get; set; }[m
+[32m+[m
+[32m+[m[32m    public string TroubleshootingSteps { get; set; }[m
+[32m+[m[32m        = string.Empty;[m
+[32m+[m
+[32m+[m[32m    public string Solution { get; set; }[m
+[32m+[m[32m        = string.Empty;[m
+[32m+[m
+[32m+[m[32m    public string VerificationSteps { get; set; }[m
+[32m+[m[32m        = string.Empty;[m
+[32m+[m
+[32m+[m[32m    public string? SqlScript { get; set; }[m
+[32m+[m
+[32m+[m[32m    public string? CodeExplanation { get; set; }[m
+[32m+[m
+[32m+[m[32m    public string? ErpVersion { get; set; }[m
+[32m+[m
+[32m+[m[32m    public string? WarningsAndRisks { get; set; }[m
+[32m+[m
+[32m+[m
+[32m+[m[32m    // Keywords, related cases and attachments[m
+[32m+[m
+[32m+[m[32m    public List<string> Keywords { get; set; } = new();[m
+[32m+[m
+[32m+[m[32m    public List<RelatedCaseDto> RelatedCases { get; set; }[m
+[32m+[m[32m        = new();[m
+[32m+[m
+[32m+[m[32m    public List<AttachmentMetadataDto> Attachments { get; set; }[m
+[32m+[m[32m        = new();[m
+[32m+[m
+[32m+[m
+[32m+[m[32m    // Manager-only original authorship information[m
+[32m+[m
+[32m+[m[32m    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)][m
+[32m+[m[32m    public string? AuthorUserId { get; set; }[m
+[32m+[m
+[32m+[m[32m    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)][m
+[32m+[m[32m    public string? AuthorName { get; set; }[m
+[32m+[m
+[32m+[m[32m    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)][m
+[32m+[m[32m    public string? AuthorEmail { get; set; }[m
+[32m+[m
+[32m+[m
+[32m+[m[32m    // Manager-only current revision authorship information[m
+[32m+[m
+[32m+[m[32m    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)][m
+[32m+[m[32m    public string? SubmittedByUserId { get; set; }[m
+[32m+[m
+[32m+[m[32m    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)][m
+[32m+[m[32m    public string? SubmittedByName { get; set; }[m
+[32m+[m
+[32m+[m[32m    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)][m
+[32m+[m[32m    public string? SubmittedByEmail { get; set; }[m
+[32m+[m[32m}[m
+[1mdiff --git a/backend/ErpKnowledgeBase.Api/DTOs/Cases/RelatedCaseDto.cs b/backend/ErpKnowledgeBase.Api/DTOs/Cases/RelatedCaseDto.cs[m
+[1mnew file mode 100644[m
+[1mindex 0000000..63e73fc[m
+[1m--- /dev/null[m
+[1m+++ b/backend/ErpKnowledgeBase.Api/DTOs/Cases/RelatedCaseDto.cs[m
+[36m@@ -0,0 +1,14 @@[m
+[32m+[m
+[32m+[m[32mnamespace ErpKnowledgeBase.Api.DTOs.Cases;[m
+[32m+[m
+[32m+[m[32m/// <summary>[m
+[32m+[m[32m/// Represents a reference to another published case.[m
+[32m+[m[32m/// </summary>[m
+[32m+[m[32mpublic class RelatedCaseDto[m
+[32m+[m[32m{[m
+[32m+[m[32m    public int CaseId { get; set; }[m
+[32m+[m
+[32m+[m[32m    public string Title { get; set; } = string.Empty;[m
+[32m+[m
+[32m+[m[32m    public string ModuleName { get; set; } = string.Empty;[m
+[32m+[m[32m}[m

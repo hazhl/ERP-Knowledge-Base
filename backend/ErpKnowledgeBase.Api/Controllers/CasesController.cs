@@ -1,4 +1,3 @@
-
 using System.Data;
 using ErpKnowledgeBase.Api.Data;
 using ErpKnowledgeBase.Api.DTOs.Cases;
@@ -241,14 +240,25 @@ public class CasesController : ControllerBase
                 });
         }
 
-        catch (DbUpdateException ex)
-            when (ex.InnerException is SqlException sqlException &&
-                  sqlException.Number is 2601 or 2627)
+        // SQL Server already rolls back a deadlock victim's transaction.
+        catch (Exception ex)
+            when (HasSqlError(ex, 1205))
+        {
+            return Conflict(new
+            {
+                Code = "CONCURRENT_OPERATION_CONFLICT",
+                Message = "A concurrent operation interrupted case creation. Try again."
+            });
+        }
+
+        catch (Exception ex)
+            when (HasSqlError(ex, 2601, 2627))
         {
             await transaction.RollbackAsync();
 
             return Conflict(new
             {
+                Code = "DATABASE_RECORD_CONFLICT",
                 Message = "The case contains duplicate data or conflicts with an existing database record."
             });
         }
@@ -656,7 +666,7 @@ public class CasesController : ControllerBase
     // =====================================================
 
     /// <summary>
-    /// Updates an owned case by publishing a new revision.
+    /// Updates an owned case or an eligible case as a manager by publishing a new revision.
     /// Previous revisions remain unchanged.
     /// </summary>
     [HttpPut("{id:int}")]
@@ -1041,33 +1051,32 @@ public class CasesController : ControllerBase
             });
         }
 
-        // Handle duplicate database records and unique constraints.
-
-        catch (DbUpdateException ex)
-            when (ex.InnerException is SqlException sqlException &&
-                  sqlException.Number is 2601 or 2627)
-        {
-            await transaction.RollbackAsync();
-
-            return Conflict(new
-            {
-                Message = "The update conflicts with an existing database record. Reload the case and try again."
-            });
-        }
-
         // Handle SQL Server concurrency deadlocks.
 
         catch (Exception ex)
-            when (
-                ex is SqlException { Number: 1205 } ||
-                ex.InnerException is SqlException { Number: 1205 })
+            when (HasSqlError(ex, 1205))
         {
             // SQL Server has already rolled back
             // the deadlock victim's transaction.
 
             return Conflict(new
             {
+                Code = "CONCURRENT_OPERATION_CONFLICT",
                 Message = "A concurrent operation interrupted the update. Reload the case and try again."
+            });
+        }
+
+        // Handle duplicate database records and unique constraints.
+
+        catch (Exception ex)
+            when (HasSqlError(ex, 2601, 2627))
+        {
+            await transaction.RollbackAsync();
+
+            return Conflict(new
+            {
+                Code = "DATABASE_RECORD_CONFLICT",
+                Message = "The update conflicts with an existing database record. Reload the case and try again."
             });
         }
     }
@@ -1504,7 +1513,7 @@ public class CasesController : ControllerBase
                 new
                 {
                     Message =
-                        "Managers can directly edit published cases."
+                        "Managers must use direct editing when permitted."
                 });
         }
 
@@ -1835,8 +1844,10 @@ public class CasesController : ControllerBase
 
             // 18. Return the created edit request.
 
-            return StatusCode(
-                StatusCodes.Status201Created,
+            return CreatedAtAction(
+                nameof(EditRequestsController.GetMyEditRequestDetails),
+                "EditRequests",
+                new { id = editRequest.EditRequestId },
                 new CreateEditRequestResponseDto
                 {
                     EditRequestId =
@@ -1865,35 +1876,40 @@ public class CasesController : ControllerBase
                 });
         }
 
-        // Handle duplicate database records.
+        // Handle SQL Server concurrency deadlocks.
 
-        catch (DbUpdateException ex)
-            when (
-                ex.InnerException is SqlException sqlException &&
-                sqlException.Number is 2601 or 2627)
+        catch (Exception ex)
+            when (HasSqlError(ex, 1205))
+        {
+            // SQL Server has already rolled back
+            // the deadlock victim's transaction.
+
+            return Conflict(new
+            {
+                Code = "CONCURRENT_OPERATION_CONFLICT",
+
+                Message =
+                    "A concurrent operation interrupted the submission. " +
+                    "Reload the case and try again."
+            });
+        }
+
+        // Handle unique index and constraint violations.
+
+        catch (Exception ex)
+            when (HasSqlError(ex, 2601, 2627))
         {
             await transaction.RollbackAsync();
 
             return Conflict(new
             {
+                Code = "DATABASE_RECORD_CONFLICT",
+
                 Message =
                     "The submission conflicts with an existing database record."
             });
         }
 
-        // Handle SQL Server concurrency deadlocks.
-
-        catch (Exception ex)
-            when (
-                ex is SqlException { Number: 1205 } ||
-                ex.InnerException is SqlException { Number: 1205 })
-        {
-            return Conflict(new
-            {
-                Message =
-                    "A concurrent operation interrupted the submission. Reload the case and try again."
-            });
-        }
     }
 
 
@@ -1912,4 +1928,31 @@ public class CasesController : ControllerBase
             ? null
             : value.Trim();
     }
+
+
+    private static bool HasSqlError(
+        Exception exception,
+        params int[] errorNumbers)
+    {
+        Exception? currentException = exception;
+
+        while (currentException != null)
+        {
+            if (currentException is SqlException sqlException)
+            {
+                foreach (SqlError error in sqlException.Errors)
+                {
+                    if (errorNumbers.Contains(error.Number))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            currentException = currentException.InnerException;
+        }
+
+        return false;
+    }
+
 }
