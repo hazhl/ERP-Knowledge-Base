@@ -1,6 +1,6 @@
 # ERP Knowledge Base — Testing and Verification
 
-**Baseline:** Milestone 10, 15 December 2026  
+**Baseline:** Milestone 11, 15 December 2026  
 **Execution status:** Manual development tests reported complete by the developer; not independently executed or certified CI results.
 
 ## 1. Strategy and environment
@@ -214,8 +214,80 @@ WHERE A.ActorUserId IS NULL OR E.ReviewedByUserId IS NULL
 
 Attachment regression: compare `DATALENGTH(FileContent)` and `HASHBYTES('SHA2_256', FileContent)` for corresponding copied attachments on base/proposed revisions; verify fixture actually contains attachments. Identity gaps following rolled-back inserts are normal and are not by themselves evidence of orphan records.
 
-## 7. Evidence and release gates
+## 7. Milestone 11 — Notifications
+
+**Result:** All seven steps and final 13 checks reported passed by the developer on 15 December 2026. Local manual PowerShell/SSMS verification; raw transcripts and automated CI results are not included. Use fresh tokens, a stable development database and existing test accounts. Create fresh approval/rejection fixtures for write/concurrency tests; never reset production notification timestamps.
+
+| ID | Scenario | Expected result |
+|---|---|---|
+| NOT-01 | Personal inbox, pagination, ordering | 200; only owned rows, newest first, stable ID tie-breaker |
+| NOT-02 | Unread filter and count | Only unread rows; filtered total and global unread count agree when stable |
+| NOT-03 | Invalid pagination/Boolean filter | 400; no overflow or invalid paging |
+| NOT-04 | Count endpoint, all four accounts | 200; each count agrees with SQL and personal inbox; empty inbox returns zero |
+| NOT-05 | Individual read | 200; stored timestamp set, unread count decreases once |
+| NOT-06 | Repeat individual read | 200; original timestamp and count preserved |
+| NOT-07 | Foreign ID, missing ID, nonpositive ID | 404, 404, 400 respectively; no foreign changes |
+| NOT-08 | Bulk read, mixed read/unread baseline | 200; updated count equals prior unread count in stable DB; existing timestamps preserved |
+| NOT-09 | Bulk repeat and other account snapshots | Zero updated rows when no new arrivals; other inboxes unchanged |
+| NOT-10 | Approved/rejected navigation | Personal request endpoint opens correct request, historical title/version and feedback match |
+| NOT-11 | Manager update navigation | Published revision endpoint opens exact historical revision; no request reference |
+| NOT-12 | Message/DTO allowlist | Nonblank titles/messages; no extra identity fields (not a free-text anonymization test) |
+| NOT-13 | Anonymous access to all four endpoints | 401 for each |
+| NOT-14 | Deactivated employee with previously valid token | All four endpoints denied (403 for valid token); reactivate fixture and verify fresh token works |
+| NOT-15 | Concurrent individual reads | Both 200; same non-null timestamp, count decreases once |
+| NOT-16 | Concurrent individual and bulk reads | Both 200; stored timestamp matches individual response; no unread rows in stable DB |
+| NOT-17 | End-to-end rejection lifecycle | Decision creates notification, count increases by one, navigation/feedback match, marking read restores count |
+| NOT-18 | Database integrity | No invalid timestamps, duplicate/missing decision notifications or invalid references; per-user counts match API |
+
+### Reproduction procedure
+
+1. Verify `/api/auth/me` for Employee 1, Employee 2, Employee 3 and Manager. Capture each inbox and count before mutations; retrieve every page if more than 100 records exist. Confirm fixtures are nonempty when required.
+2. Use the fixture procedure in Section 5 to create a case owned by Employee 1, submit as Employee 2, and approve or reject as Manager. Capture `notificationId` from the decision response; do not substitute a revision or edit request ID.
+3. Call `PATCH /api/notifications/{id}/read` as other employees and manager before the owner reads it; expect 404 and unchanged state. Then call as owner twice; compare non-null timestamps and unread counts. Compare filtered and full inboxes.
+4. Capture mixed read/unread inboxes for all accounts; call `PATCH /api/notifications/read-all` as Employee 2; compare counts, existing timestamps, and other users' complete snapshots. Repeat with no new arrivals; expect zero updated rows. Verify manager operation is scoped to manager's own inbox.
+5. Test all routes without authorization. Deactivate Employee 3 using the manager account; verify previously valid token is denied on every notification route. Restore the account even if a test fails, obtain a new token, and verify access. An expired token returning 401 alone does not establish deactivation enforcement.
+6. For concurrency, use a fresh unread notification per scenario and the concurrent request procedure in Section 5, with PATCH requests and no required body. Require two actual 200 results before comparing stored timestamps. For individual versus bulk, either can win, but neither may overwrite an existing timestamp. Recheck SQL and counts after operations settle.
+7. For end-to-end rejection, capture count before creation; reject fresh proposal with known feedback, find the returned notification in the unread inbox, follow its request reference, compare feedback, mark it read, verify restored count. Repeat navigation checks for approved and manager-update notifications.
+
+### Additional SQL checks (read-only)
+
+The first two queries should return zero rows; also rerun decision notification and audit checks in Section 6. Verify actual fixture records exist before interpreting zero rows as success.
+
+```sql
+SELECT NotificationId, CreatedAtUtc, ReadAtUtc
+FROM dbo.Notifications
+WHERE ReadAtUtc IS NOT NULL AND ReadAtUtc < CreatedAtUtc;
+
+SELECT N.NotificationId, N.Type
+FROM dbo.Notifications N
+LEFT JOIN dbo.CaseEditRequests E ON E.EditRequestId = N.EditRequestId
+LEFT JOIN dbo.CaseRevisions R ON R.RevisionId = N.RevisionId
+LEFT JOIN dbo.Cases C ON C.CaseId = R.CaseId
+WHERE (N.Type IN ('EditRequestApproved','EditRequestRejected') AND
+       (E.EditRequestId IS NULL OR N.RevisionId IS NOT NULL
+        OR N.RecipientUserId <> E.RequestedByUserId
+        OR (N.Type = 'EditRequestApproved' AND E.Status <> 'Approved')
+        OR (N.Type = 'EditRequestRejected' AND E.Status <> 'Rejected')))
+   OR (N.Type = 'CaseUpdatedByManager' AND
+       (N.EditRequestId IS NOT NULL OR R.RevisionId IS NULL
+        OR R.PublishedVersionNumber IS NULL OR R.PublishedAtUtc IS NULL
+        OR C.CaseId IS NULL OR N.RecipientUserId <> C.AuthorUserId));
+
+SELECT U.Id, U.Email, COUNT(N.NotificationId) AS TotalNotifications,
+       COUNT(CASE WHEN N.ReadAtUtc IS NOT NULL THEN N.NotificationId END) AS ReadCount,
+       COUNT(CASE WHEN N.ReadAtUtc IS NULL THEN N.NotificationId END) AS UnreadCount
+FROM dbo.Users U LEFT JOIN dbo.Notifications N ON N.RecipientUserId = U.Id
+GROUP BY U.Id, U.Email ORDER BY U.Email;
+```
+
+Compare the final summary with the API count for each account. Count comparisons assume no intervening activity. Concurrent HTTP tests do not guarantee overlapping SQL execution. The read timestamp check also assumes consistent server clocks; concurrent arrival timing and clock skew warrant additional testing before deployment.
+
+### Test-harness observation
+
+During Step 11.5, all four accounts returned 401 while capturing the baseline. Authentication headers were refreshed, failed baseline variables cleared, and testing restarted. The developer subsequently reported all tests passed. Expiry/invalidation was the suspected cause, not independently established. Do not treat failed or stale captures as valid evidence. No notification code fix was reported.
+
+## 8. Evidence and release gates
 
 Record future runs with date, Git commit, environment, test ID, fixture IDs, expected/actual result and sanitized evidence. A test is passed only when its prerequisites and assertions succeed; empty output is valid only for an explicitly zero-row assertion. Keep failures and regression fixes traceable through Git or issue records.
 
-Milestone 10 completion is developer-reported; the final controller was not available on remote main at documentation preparation. No automated suite or CI coverage percentage is claimed. Before shared deployment, add repeatable integration tests on SQL Server (not just an in-memory provider), multi-manager and deactivated-manager tests, fault-injection rollback tests, notification recipient endpoint tests, attachment authorization/malware controls, search/localization checks, backup/restore rehearsal and end-to-end desktop tests. Notification read/list/count testing belongs to Milestone 11. Do not mark future features verified until implemented and tested.
+Milestones 10 and 11 completion is developer-reported. Milestone 10 controller was subsequently observed on remote main; Milestone 11 local controller and post-commit build remain to be independently verified. No automated suite or CI coverage percentage is claimed. Before shared deployment, add repeatable integration tests on SQL Server (not just an in-memory provider), multi-manager and deactivated-manager tests, fault-injection rollback tests, notification concurrency under sustained load, attachment authorization/malware controls, search/localization checks, backup/restore rehearsal and end-to-end desktop tests. Notification read/list/count testing was completed manually in Milestone 11. Do not mark future features verified until implemented and tested.
