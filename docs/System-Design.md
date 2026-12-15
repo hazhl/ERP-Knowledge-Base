@@ -26,7 +26,7 @@ This document describes the architecture, component responsibilities, interactio
 
 ## 2. System architecture
 
-### 2.1 High-level architecture
+### 2.1 Visual Architecture
 
 The system follows a centralized client–server architecture with three logical tiers: presentation, application and data. Desktop clients communicate exclusively with the API. SQL Server is never exposed as a client-facing service.
 
