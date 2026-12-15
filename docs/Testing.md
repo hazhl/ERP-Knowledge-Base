@@ -1,0 +1,221 @@
+# ERP Knowledge Base — Testing and Verification
+
+**Baseline:** Milestone 10, 15 December 2026  
+**Execution status:** Manual development tests reported complete by the developer; not independently executed or certified CI results.
+
+## 1. Strategy and environment
+
+Verify API contracts, authorization, resource privacy, transaction atomicity, immutable revision history and database constraints. Use disposable test data in the local SQL Server development database, not production or customer records. Run the ASP.NET Core API on `http://localhost:5267` and execute PowerShell requests from a separate terminal. Inspect SQL Server with SSMS using read-only verification queries. Use an active manager, three active employees, a pending account and deactivation/reactivation scenarios. Keep tokens and passwords out of source control and test evidence.
+
+Before a run, build from the repository root:
+
+```powershell
+ dotnet build backend/ErpKnowledgeBase.Api/ErpKnowledgeBase.Api.csproj
+```
+
+Use fresh authentication headers and verify `/api/auth/me` for each active account. Its identity field is `id`, not `userId`. Capture the HTTP status and response body for every operation. Use `-ErrorAction Stop`; abort dependent tests after a failure. Initialize response variables to null before requests and check required IDs/content explicitly. PowerShell can retain an old variable after a failed assignment, and `$null -eq $null` is true: neither proves success.
+
+## 2. Regression matrix — Milestones 1–8
+
+These are baseline regression scenarios drawn from the implemented behavior and previous development checks. Historical raw transcripts are not bundled; rerun for release qualification.
+
+| ID | Scenario | Expected outcome |
+|---|---|---|
+| BASE-01 | Build and initialize database | Build succeeds; reviewed migrations applied; roles/modules available |
+| AUTH-01 | Valid work email registration | 202; pending user, request and audit event |
+| AUTH-02 | Invalid domain, duplicate email, invalid password | 400 or 409 as applicable; no partial account creation |
+| AUTH-03 | Login active staff; invalid credentials/pending/rejected/deactivated | 200 with token for active staff; 401 otherwise |
+| AUTH-04 | Manager registration approval/rejection | One decision; approval activates Employee role; rejection does not grant access |
+| AUTH-05 | Employee accesses manager endpoint; anonymous protected call | 403 and 401 respectively |
+| AUTH-06 | Deactivate and reactivate approved employee | Historical data retained; old token denied; fresh active token works |
+| AUTH-07 | Attempt manager/self management or invalid state transition | Denied; no unauthorized status change |
+| CASE-01 | List active modules, create valid case | 200 module list; 201 case with published version 1 |
+| CASE-02 | Invalid case fields, inactive module, invalid related references | 400; no partial case |
+| CASE-03 | Case list/details/history as employee and manager | Published data; only manager receives authorized contributor identities |
+| CASE-04 | Owner direct edit | New published snapshot, incremented version, original owner/history preserved |
+| CASE-05 | Non-owner employee direct edit | 403; no publication |
+| CASE-06 | Eligible non-owner manager direct edit | New revision, original owner preserved, private notification and audit event |
+| CASE-07 | Stale direct edit or manager edit while pending | 409; no partial revision, notification or success audit |
+
+## 3. Milestone 9 — Employee proposal regression suite
+
+**Recorded status:** Developer reported all local tests passed. The concurrency incident below was discovered during this milestone and corrected.
+
+| ID | Scenario | Expected result |
+|---|---|---|
+| ER-01 | Non-owner employee submits valid proposal | 201; unpublished snapshot and pending request, pointer unchanged |
+| ER-02 | Owner, manager or anonymous submits | 403, 403, 401 respectively |
+| ER-03 | Invalid payload, IDs, keywords, related cases or base | 400/404 or stale-base 409 as appropriate |
+| ER-04 | Another proposal while pending | 409; no requester identity disclosed |
+| ER-05 | Two employees submit simultaneously | One 201, one 409; no orphan revision or duplicate pending request |
+| ER-06 | Follow creation Location as requester | 200; correct private request details |
+| ER-07 | List/filter/paginate personal requests; other requester attempts access | Correct scoped results; other requester 404 |
+| ER-08 | Ordinary history/detail of unpublished proposal | 404 for all roles, including managers |
+| ER-09 | Compare copied attachments | Same byte length and SHA-256 hash; distinct attachment rows |
+| ER-10 | Inspect submission audit and transaction integrity | Exactly one successful submission audit; no orphan snapshot; pointer unchanged |
+| ER-11 | Deactivated account uses old token; reactivate and sign in | Protected requests denied (403 for tested valid old token); fresh token works |
+
+### KB-BUG-001 — Concurrent submission returned HTTP 500
+
+**Observed:** Two concurrent employee submissions produced one 201 and one 500. SQL Server deadlock error 1205 was wrapped by EF Core (`InvalidOperationException` → `DbUpdateException` → `SqlException`). Existing immediate-inner-exception matching missed it.
+
+**Resolution:** Traverse nested exceptions and inspect SQL error collections. Map deadlocks to 409 `CONCURRENT_OPERATION_CONFLICT` and uniqueness violations 2601/2627 to 409 `DATABASE_RECORD_CONFLICT`; preserve handling of explicit pending conflicts and optimistic concurrency. SQL Server rolls back deadlock victims; failed writes must not leave partial records. Do not blindly enable retries around manually managed transactions.
+
+**Regression:** ER-05, ER-10 and the decision races below. Developer reported the retest passed. Exact logs and machine-executed evidence are not bundled.
+
+## 4. Milestone 10 — Manager review and decision tests
+
+**Recorded status:** All seven implementation/verification steps reported complete by the developer. Tables below record intended assertions, not fabricated automated test output.
+
+| ID | Scenario | Expected result |
+|---|---|---|
+| MR-01 | Manager pending queue | 200; pending only, oldest-first, correct pagination and identities |
+| MR-02 | Queue/detail authorization and invalid inputs | Employee 403, anonymous 401; invalid page/ID 400; missing request 404 |
+| MR-03 | Outdated request details | Base differs from current; approve false, reject true; three correct snapshots |
+| MR-04 | Fresh request details | Base equals current; both actions enabled |
+| MR-05 | Attachment metadata and visibility | No binary bytes; unpublished proposal not exposed through ordinary history |
+| MR-06 | Approval authorization, invalid body, missing ID | 403/401/400/404 as appropriate |
+| MR-07 | Approve outdated request | 409; remains pending; no decision side effects |
+| MR-08 | Approve eligible request | 200; existing proposal published as next version, pointer advances, ownership preserved |
+| MR-09 | Read approved case and historical revisions | Solution matches proposal; original and newly published revisions accessible |
+| MR-10 | Duplicate approval | 409; one notification and decision audit; absent from pending queue |
+| MR-11 | Reject with missing/null/empty/blank/oversized feedback | 400; request remains pending |
+| MR-12 | Reject outdated proposal with feedback | 200; proposal stays unpublished, case and version unchanged |
+| MR-13 | Reject fresh proposal | 200; same preservation guarantees as outdated rejection |
+| MR-14 | Repeat rejection or attempt opposite decision | 409; terminal state unchanged |
+| MR-15 | Employee filters Approved/Rejected and opens own request | Correct decision and feedback; no author/reviewer identity |
+| MR-16 | Cross-employee decision access | 404 |
+| MR-17 | Notification/audit integration | Exactly one matching notification and successful decision audit per completed request; none for pending |
+| MR-18 | Submit new proposal after rejection | 201 against current base; previous request remains rejected |
+| MR-19 | Concurrent double approval | One 200, one 409; exactly one publication and decision |
+| MR-20 | Concurrent approval versus rejection | One 200, one 409; winner determines final state and publication |
+| MR-21 | Concurrent owner edit versus approval | One 200, one 409; owner win makes proposal outdated, approval win publishes proposal |
+| MR-22 | Final database invariants | All violation queries in section 6 return zero rows |
+
+### Recorded observations and test-harness corrections
+
+- Approval fixture: request 3, case 3, base revision 10, proposed revision 12. An initial verification compared two null revision IDs and falsely returned true. SQL confirmed the request was still Pending, and the initial SQL query had used revision ID 12 instead of request ID 3. The developer subsequently reported successful approval and all checks passed. This is a test-harness issue; the original reason the approval did not execute successfully was not established.
+- Request 1 was used for outdated rejection and request 3 for approval; developer reported notification/audit and personal decision access checks passed.
+- MR-21 evidence supplied on 15 December: owner direct edit returned 409; manager approval returned 200 for request 7, case 6, base 18, proposal/current 19, version 2, notification 6. This is a valid winning approval outcome. The exact losing conflict code was not captured. Remaining final checks were reported passed.
+- Repeated 401 responses during testing were handled by obtaining fresh credentials; token expiry was suspected, not independently diagnosed. Missing PowerShell functions and stale variables are harness problems, not automatically backend defects.
+
+## 5. Reproducible concurrency procedure
+
+Create a fresh case as Employee 1 and a valid full proposal as Employee 2 for each race. Capture the returned case ID, edit request ID, base revision ID and proposed revision ID. Use separate PowerShell jobs to send requests at a common future UTC instant. Record both statuses and bodies, then reload manager details and published case content. Do not reuse decided fixtures. Use a new fixture for each repeat.
+
+| Race | Operation A | Operation B |
+|---|---|---|
+| ER-05 | Employee 2 POST proposal | Employee 3 POST proposal |
+| MR-19 | Manager POST approve | Manager POST approve |
+| MR-20 | Manager POST approve | Manager POST reject (nonblank note) |
+| MR-21 | Owner PUT case (original base) | Manager POST approve |
+
+For proposals expect 201/409; for decision races expect 200/409. Check winner-specific publication state, request status, notification recipient/type, audit actor/action, and no duplicate published versions. A pair of successful conflicting writes, unexpected 500, or inconsistent state fails the test. Concurrent HTTP starts increase likelihood of overlap but do not guarantee it; repeat races with fresh fixtures. Tests using the same manager token exercise transaction races, not distinct-manager identity isolation. Multi-manager, repeated-load and deliberate fault-injection testing remain release recommendations.
+
+### Example safe assertion after approval
+
+```powershell
+if ($null -eq $beforeApproval -or $null -eq $approvalResult) {
+    throw 'Missing approval test data.'
+}
+if ($approvalResult.status -ne 'Approved' -or
+    $approvalResult.publishedRevisionId -le 0) {
+    throw 'Approval not confirmed.'
+}
+$published = Invoke-RestMethod `
+    -Uri "$baseUrl/api/cases/$($approvalResult.caseId)" `
+    -Headers $employeeHeaders -ErrorAction Stop
+if ($null -eq $published.revisionId -or
+    $published.revisionId -ne $beforeApproval.proposedRevisionId -or
+    [string]::IsNullOrWhiteSpace($published.solution) -or
+    $published.solution -cne $beforeApproval.proposedRevision.solution) {
+    throw 'Published content does not match the proposal.'
+}
+```
+
+## 6. Database integrity checks
+
+Run these read-only queries after the race tests. Each result set must contain zero rows. Run against the development database.
+
+```sql
+-- Duplicate pending requests
+SELECT CaseId, COUNT(*) AS PendingCount
+FROM dbo.CaseEditRequests WHERE Status = 'Pending'
+GROUP BY CaseId HAVING COUNT(*) > 1;
+
+-- Duplicate published version numbers
+SELECT CaseId, PublishedVersionNumber, COUNT(*) AS RevisionCount
+FROM dbo.CaseRevisions WHERE PublishedVersionNumber IS NOT NULL
+GROUP BY CaseId, PublishedVersionNumber HAVING COUNT(*) > 1;
+
+-- Incorrect proposal publication state or case association
+SELECT E.EditRequestId, E.Status, R.RevisionId
+FROM dbo.CaseEditRequests E
+LEFT JOIN dbo.CaseRevisions R ON R.RevisionId = E.ProposedRevisionId
+WHERE R.RevisionId IS NULL OR R.CaseId <> E.CaseId
+   OR (E.Status = 'Approved' AND
+       (R.PublishedVersionNumber IS NULL OR R.PublishedAtUtc IS NULL))
+   OR (E.Status IN ('Pending','Rejected') AND
+       (R.PublishedVersionNumber IS NOT NULL OR R.PublishedAtUtc IS NOT NULL));
+
+-- Invalid current revision pointer
+SELECT C.CaseId, C.CurrentPublishedRevisionId
+FROM dbo.Cases C LEFT JOIN dbo.CaseRevisions R
+ ON R.RevisionId = C.CurrentPublishedRevisionId AND R.CaseId = C.CaseId
+WHERE R.RevisionId IS NULL OR R.PublishedVersionNumber IS NULL
+   OR R.PublishedAtUtc IS NULL;
+
+-- Orphan unpublished snapshot
+SELECT R.RevisionId, R.CaseId
+FROM dbo.CaseRevisions R LEFT JOIN dbo.CaseEditRequests E
+ ON E.ProposedRevisionId = R.RevisionId
+WHERE R.PublishedVersionNumber IS NULL AND R.PublishedAtUtc IS NULL
+  AND E.EditRequestId IS NULL;
+
+-- Missing/duplicate decision notifications
+SELECT E.EditRequestId, E.Status, COUNT(N.NotificationId) AS NotificationCount
+FROM dbo.CaseEditRequests E LEFT JOIN dbo.Notifications N
+ ON N.EditRequestId = E.EditRequestId
+GROUP BY E.EditRequestId, E.Status
+HAVING (E.Status IN ('Approved','Rejected') AND COUNT(N.NotificationId) <> 1)
+    OR (E.Status = 'Pending' AND COUNT(N.NotificationId) <> 0);
+
+-- Wrong notification type, recipient or reference
+SELECT E.EditRequestId, N.NotificationId
+FROM dbo.CaseEditRequests E JOIN dbo.Notifications N
+ ON N.EditRequestId = E.EditRequestId
+WHERE N.RecipientUserId <> E.RequestedByUserId OR N.RevisionId IS NOT NULL
+   OR (E.Status = 'Approved' AND N.Type <> 'EditRequestApproved')
+   OR (E.Status = 'Rejected' AND N.Type <> 'EditRequestRejected');
+
+-- Missing/duplicate successful decisions
+SELECT E.EditRequestId, E.Status, COUNT(A.AuditLogId) AS DecisionCount
+FROM dbo.CaseEditRequests E LEFT JOIN dbo.AuditLogs A
+ ON A.TargetType = 'CaseEditRequest'
+ AND A.TargetId = CONVERT(NVARCHAR(50), E.EditRequestId)
+ AND A.Action IN ('EditRequestApproved','EditRequestRejected')
+ AND A.Outcome = 'Success'
+GROUP BY E.EditRequestId, E.Status
+HAVING (E.Status IN ('Approved','Rejected') AND COUNT(A.AuditLogId) <> 1)
+    OR (E.Status = 'Pending' AND COUNT(A.AuditLogId) <> 0);
+
+-- Incorrect decision actor/action
+SELECT E.EditRequestId, A.AuditLogId
+FROM dbo.CaseEditRequests E JOIN dbo.AuditLogs A
+ ON A.TargetType = 'CaseEditRequest'
+ AND A.TargetId = CONVERT(NVARCHAR(50), E.EditRequestId)
+ AND A.Action IN ('EditRequestApproved','EditRequestRejected')
+ AND A.Outcome = 'Success'
+WHERE A.ActorUserId IS NULL OR E.ReviewedByUserId IS NULL
+   OR A.ActorUserId <> E.ReviewedByUserId
+   OR (E.Status = 'Approved' AND A.Action <> 'EditRequestApproved')
+   OR (E.Status = 'Rejected' AND A.Action <> 'EditRequestRejected');
+```
+
+Attachment regression: compare `DATALENGTH(FileContent)` and `HASHBYTES('SHA2_256', FileContent)` for corresponding copied attachments on base/proposed revisions; verify fixture actually contains attachments. Identity gaps following rolled-back inserts are normal and are not by themselves evidence of orphan records.
+
+## 7. Evidence and release gates
+
+Record future runs with date, Git commit, environment, test ID, fixture IDs, expected/actual result and sanitized evidence. A test is passed only when its prerequisites and assertions succeed; empty output is valid only for an explicitly zero-row assertion. Keep failures and regression fixes traceable through Git or issue records.
+
+Milestone 10 completion is developer-reported; the final controller was not available on remote main at documentation preparation. No automated suite or CI coverage percentage is claimed. Before shared deployment, add repeatable integration tests on SQL Server (not just an in-memory provider), multi-manager and deactivated-manager tests, fault-injection rollback tests, notification recipient endpoint tests, attachment authorization/malware controls, search/localization checks, backup/restore rehearsal and end-to-end desktop tests. Notification read/list/count testing belongs to Milestone 11. Do not mark future features verified until implemented and tested.
