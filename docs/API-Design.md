@@ -1,7 +1,7 @@
 # ERP Knowledge Base — API Design
 
-**Baseline:** Milestone 13, 16 December 2026  
-**Status:** Development API; search and attachment implementation/build developer-reported. Comprehensive runtime and security verification deferred.
+**Baseline:** Milestone 15, 16 December 2026  
+**Status:** Development API; search, attachment, audit and dashboard implementation/build developer-reported. Comprehensive runtime and security verification deferred.
 
 ## 1. Purpose and conventions
 
@@ -15,11 +15,11 @@ This document describes the desktop client's HTTP contract. See [System Design](
 
 ### Pagination
 
-Case list, personal requests, manager pending queue and notifications accept `page` (default 1) and `pageSize` (default 20, range 1–100). Invalid values or offsets beyond `Int32.MaxValue` return 400. Responses contain `items`, `page`, `pageSize`, `totalCount`, `totalPages`, `hasPreviousPage`, `hasNextPage`. Empty pages are valid. Counts and items can differ briefly during concurrent changes. Personal requests are newest-first; manager pending requests oldest-first, using request ID as a tie-breaker.
+Case list, personal requests, manager pending queue, notifications and manager audit logs accept `page` (default 1) and `pageSize` (default 20, range 1–100). Invalid values or offsets beyond `Int32.MaxValue` return 400. Responses contain `items`, `page`, `pageSize`, `totalCount`, `totalPages`, `hasPreviousPage`, `hasNextPage`. Empty pages are valid. Counts and items can differ briefly during concurrent changes. Personal requests are newest-first; manager pending requests oldest-first, using request ID as a tie-breaker.
 
 ## 2. Endpoint catalog
 
-`Staff` = ActiveStaffRole; `Employee` = active employee excluding managers; `Manager` = ManagerOnly. Success codes below describe the current implementation contract; Milestone 11 notification tests are developer-reported; Milestone 12 search contracts reflect the local implementation, pending comprehensive verification.
+`Staff` = ActiveStaffRole; `Employee` = active employee excluding managers; `Manager` = ManagerOnly. Success codes below describe the current implementation contract; Milestone 11 notification tests are developer-reported; Milestones 12, 13 and 15 contracts reflect the local implementation, pending comprehensive verification.
 
 | Method | Route | Access | Success | Purpose |
 |---|---|---|---|---|
@@ -53,6 +53,9 @@ Case list, personal requests, manager pending queue and notifications accept `pa
 | PATCH | `/api/notifications/read-all` | Staff, recipient only | 200 | Mark all personal notifications read |
 | GET | `/api/attachments/{id}/download` | Staff, revision access | 200 | Download file |
 | GET | `/api/attachments/{id}/preview` | Staff, revision access | 200 | Preview approved image |
+| GET | `/api/manager/audit-logs` | Manager | 200 | Search, filter and paginate audit events |
+| GET | `/api/manager/audit-logs/{id}` | Manager | 200 | Individual audit event with metadata |
+| GET | `/api/manager/dashboard` | Manager | 200 | Administrative statistics and recent activity |
 
 ## 3. Authentication and account management
 
@@ -262,7 +265,7 @@ A failed write must not be assumed successful. Reload before retrying; never bli
 
 ## 9. Scope and remaining work
 
-Personal notification list/count/read endpoints are implemented through Milestone 11. Milestone 12 search/filtering and ranking implementation is reported complete locally; comprehensive runtime, authorization, SQL translation and performance tests (12.10) remain pending. Attachment submission and retrieval implementation is complete locally; attachment runtime/security verification, manager audit querying and final security validation remain pending. PDF export is subject to scope approval. AI search remains excluded until further notice. Verify the committed Milestone 13 code and generated OpenAPI after the push; this document does not certify runtime behavior.
+Personal notification list/count/read endpoints are implemented through Milestone 11. Milestone 12 search/filtering and ranking implementation is reported complete locally; comprehensive runtime, authorization, SQL translation and performance tests (12.10) remain pending. Attachment submission and retrieval implementation is complete locally; attachment runtime/security verification remains pending. Manager audit retrieval and dashboard implementation/build are developer-reported through Milestone 15.7; integration verification (15.9) and final security validation remain pending. PDF export (Milestone 14) is deferred until after MVP by the decision dated 2026-12-16; PDF attachments remain supported. AI search remains excluded until further notice. Verify the committed Milestone 13 code and generated OpenAPI after the push; this document does not certify runtime behavior.
 
 ## Milestone 13 - Attachment management (2026-12-16)
 
@@ -280,3 +283,48 @@ For update/proposal requests, `retainedAttachmentIds` is optional: omitted/null 
 Both require active staff and revision-level access. Current/historical published files are available to all active staff. Pending/rejected proposals are requester/manager only. Return 404 for missing or inaccessible files, 400 for nonpositive IDs, 401/403 for authentication/policy failure, 415 for unsupported inline formats, and 500 for detected stored size inconsistency. Responses use `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`. The client fetches bytes using bearer authorization (not query-string tokens) and revokes temporary preview object URLs when no longer needed. Existing metadata DTOs contain no bytes or uploader ID. No additional metadata endpoint is required.
 
 OpenAPI must represent both request media types for each shared method/path. Verify generator support for content-type-specific actions; consolidate request-body descriptions or adjust API explorer configuration if duplicate operation conflicts occur. Checksum is generated on upload but not revalidated during retrieval. Basic signature checks are not malware scanning.
+
+## Milestone 15 - Manager audit logs and dashboard (2026-12-16)
+
+All three GET routes require `ManagerOnly` (active manager, valid bearer authentication) and return `Cache-Control: private, no-store` on successful controller responses. No request body, write routes, export routes or audit-on-read behavior. Anonymous/invalid authentication returns 401; valid but unauthorized accounts return 403. Actor identities are restricted to authorized manager responses. Render metadata as inert text, not HTML.
+
+### Audit list: GET /api/manager/audit-logs
+
+| Query parameter | Default | Validation and behavior |
+|---|---|---|
+| `search` | null | Up to 200 characters; literal substring across action, target type/ID, actor name/email |
+| `actorUserId` | null | Up to 450 characters; equality filter |
+| `action`, `targetType`, `targetId` | null | Each up to 100 characters; equality filters |
+| `outcome` | null | Up to 50 characters; equality filter |
+| `fromUtc` | null | DateTimeOffset; inclusive lower bound |
+| `toUtc` | null | DateTimeOffset; exclusive upper bound; must be later than fromUtc if both supplied |
+| `sortBy` | newest | newest or oldest; trimmed, case-insensitive, max 20 characters |
+| `page` | 1 | Positive integer; offset must fit Int32 |
+| `pageSize` | 20 | 1–100 |
+
+Blank optional strings are ignored; nonblank values are trimmed. Specific filters combine with AND; general search uses OR across its fields. Comparisons follow SQL Server collation; no bilingual expansion or relevance ranking. Send explicit UTC or offset-aware dates and URL-encode query parameters. Invalid parameters return 400. Newest sorts by OccurredAtUtc descending, then AuditLogId descending; oldest reverses both. Empty or out-of-range pages return 200 with empty items. Separate count/page queries may differ briefly under concurrent activity.
+
+Response: standard pagination envelope plus normalized `search`, `actorUserId`, `action`, `targetType`, `targetId`, `outcome`, UTC-converted `fromUtc`, `toUtc`, and effective `sortBy`. Each item contains `auditLogId` (Int64), nullable `actorUserId`, `actorName`, `actorEmail`, `action`, `targetType`, `targetId` (string), `outcome`, and `occurredAtUtc` (UTC). No metadata in list items. Actor details reflect current account values. For JavaScript clients, review precision handling if IDs ever exceed the safe integer range.
+
+Known action strings: `InitialManagerProvisioned`, `RegistrationSubmitted`, `RegistrationApproved`, `RegistrationRejected`, `AccountDeactivated`, `AccountReactivated`, `CaseCreated`, `CaseUpdated`, `CaseUpdatedByManager`, `EditRequestSubmitted`, `EditRequestApproved`, `EditRequestRejected`. Filters are not restricted to this list. Existing records use `Success`; future outcomes may be supported. Login, failed attempts and routine reads are not currently audited.
+
+### Audit details: GET /api/manager/audit-logs/{id}
+
+Positive Int64 ID; 400 for nonpositive IDs, 404 for nonexistent IDs (nonmatching route values may also return 404). Returns the same item fields plus nullable `metadata` (plain text, not a JSON object). No credentials, tokens or file bytes may be included in metadata.
+
+### Dashboard: GET /api/manager/dashboard
+
+No query parameters required. Response fields:
+
+| Field | Contract |
+|---|---|
+| `generatedAtUtc` | UTC timestamp captured at request start |
+| `summary` | `activeEmployees`, `deactivatedEmployees`, `pendingRegistrations`, `publishedCases` |
+| `editRequests` | `pending`, `approved`, `rejected`, `outdatedPending`, `total` (sum of the three statuses) |
+| `casesByModule` | Array of `moduleId`, `moduleName`, nullable `moduleArabicName`, `caseCount` |
+| `dailyActivity` | Seven entries: `date` (YYYY-MM-DD, UTC), `casesCreated`, `casesUpdated`, `editRequestsSubmitted`, `editRequestsApproved`, `editRequestsRejected` |
+| `recentActivity` | Up to ten audit list items, newest first, no metadata |
+
+Employee counts require Employee role and exclude Manager role even for dual-role accounts. Pending registrations are counted independently. Published cases have a current revision with both publication fields populated; count once per case under its current module. Module counts are descending by count then name and ID; omit zero-count modules. Edit request counts are all-time current statuses; outdated pending is the subset with base revision different from current pointer. Daily activity uses successful audit events from today and the prior six UTC calendar days through request start, ascending dates, zero-filled. Direct case updates combine `CaseUpdated` and `CaseUpdatedByManager`; approval is a separate series. Recent activity includes any recorded outcome through request start, ordered by time/ID descending. Summary counts and activity queries are separate and may observe concurrent changes. No real-time push or date-range customization in this MVP endpoint.
+
+Runtime SQL translation, authorization, accuracy and performance must be tested independently before deployment. Frontend charts remain planned.

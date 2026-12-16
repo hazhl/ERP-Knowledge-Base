@@ -1,7 +1,7 @@
 # ERP Knowledge Base — Testing and Verification
 
-**Baseline:** Milestone 13, 16 December 2026  
-**Execution status:** Earlier manual checks are developer-reported; Milestone 12 comprehensive search and Milestone 13 attachment runtime/security verification are deferred. No CI certification is claimed.
+**Baseline:** Milestone 15, 16 December 2026  
+**Execution status:** Earlier manual checks are developer-reported; Milestone 12 comprehensive search, Milestone 13 attachment runtime/security verification and Milestone 15 audit/dashboard integration verification are deferred. No CI certification is claimed.
 
 ## 1. Strategy and environment
 
@@ -387,3 +387,44 @@ Implementation through 13.8 and successful local builds were reported by the dev
 | ATT-33 | Regression | Search, review, notification and history behavior preserved |
 
 Basic signatures do not establish safe or fully valid files. Verify image decoding limits, Office package handling, download filename safety, malicious content controls and sensitive content guidance. Check actual stored byte length and SHA-256; copied legacy files can have null checksums. Verify rollback with actual failure injection and no orphan rows. Run backend security and database tests independently of the desktop UI before shared deployment. Record results and evidence using Section 8. No test pass, performance target or release readiness is claimed for this matrix.
+
+## Milestone 15 - Manager audit logs and dashboard (2026-12-16)
+
+Implementation and local builds through 15.7 were reported complete by the developer. Step 15.8 is documentation/design review; 15.9 integration testing remains pending. The developer provided a SQL aggregate showing 45 successful audit records across 12 distinct actions, including InitialManagerProvisioned. This is a historical development snapshot, not a fixed fixture or proof that retrieval endpoints work. No HTTP tests are recorded as passed for this milestone.
+
+| ID | Scenario | Expected outcome |
+|---|---|---|
+| AUD-01 | Active manager list | 200; records match database |
+| AUD-02 | Active manager details | 200; matching record and metadata |
+| AUD-03 | Anonymous all three routes | 401 |
+| AUD-04 | Active employee all three routes | 403 |
+| AUD-05 | Inactive manager with otherwise valid token | 403; restore test account safely |
+| AUD-06 | Expired or malformed token | 401 |
+| AUD-07 | Search actor name/email | Matching records only; nullable actor handled |
+| AUD-08 | Search action, target type and ID | Matching literal substrings; no metadata search |
+| AUD-09 | Actor and action equality filters | Correct stored matches |
+| AUD-10 | Target type, target ID and outcome filters | Correct matches; unknown values empty |
+| AUD-11 | Combined filters and blank optional strings | AND across filters; blanks ignored |
+| AUD-12 | UTC date boundaries and equivalent offset inputs | Inclusive from, exclusive to; correct UTC conversion |
+| AUD-13 | Invalid dates/range, length, sort and pagination | 400, including offset overflow |
+| AUD-14 | Newest/oldest with tied timestamps | Deterministic ID tie-breaker |
+| AUD-15 | Stable pagination and out-of-range page | Correct count/pages; no overlap; empty page allowed |
+| AUD-16 | Invalid or missing audit ID | 400 for nonpositive; 404 for missing |
+| AUD-17 | DTO fields and UTC serialization | No metadata in list; no secrets; UTC timestamps |
+| AUD-18 | InitialManagerProvisioned and future action strings | Available through generic filters |
+| AUD-19 | Cache control and read-only behavior | No-store; no audit or business mutations on reads |
+| AUD-20 | Parameterization, literal special characters, SQL execution | No injection; expected collation semantics; queries execute on SQL Server |
+| DASH-01 | Active/deactivated employees, including dual role | Match Identity role/status queries; managers excluded |
+| DASH-02 | Pending registrations | Match actual pending request rows |
+| DASH-03 | Published count and module distribution | Current published revisions only; sum matches total; omit zero-count modules |
+| DASH-04 | Pending/approved/rejected counts | Match current request statuses and sum |
+| DASH-05 | Owner update makes pending proposal outdated | Subset changes without double-counting; reject resolves pending |
+| DASH-06 | Seven-day UTC window and zero-filled days | Exactly seven ascending dates; correct boundaries |
+| DASH-07 | Activity action aggregation | Direct edits combined; approval separate; successful events only |
+| DASH-08 | Recent activity | At most ten; timestamp/ID descending; no metadata |
+| DASH-09 | Empty database fixtures and concurrent updates | Zero counts/empty arrays where appropriate, seven zero days; no crash; document transient differences |
+| DASH-10 | Performance, generated SQL and frontend regression | SQL grouping/projection works; measure representative volume; verify role gating, charts and localization |
+
+Use fresh tokens and a stable disposable SQL Server database. Compare list IDs, details and dashboard counts with independently executed SQL queries, not hardcoded counts from the 45-event snapshot. For date tests use explicit offset timestamps, tied times and records at exact boundaries. Verify data unchanged after read requests. Test all three routes with active manager, employee, anonymous and a safely provisioned inactive-manager fixture; do not deactivate the only working manager. Inspect EF Core generated SQL, particularly grouped conditional outdated counts and module joins. If translation fails, correct the query before declaring the endpoint ready. Review stored metadata for secrets and test inert rendering of untrusted text. Run backend authorization and SQL integration verification independently of UI development and before shared deployment; record evidence per Section 8.
+
+Milestone 14 PDF export is deferred until after MVP; no export test or endpoint is required now. PDF attachment tests remain mandatory. Final backend security review (Milestone 16) remains upcoming.

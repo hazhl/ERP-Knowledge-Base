@@ -25,7 +25,8 @@ The first release (MVP) should be a practical, usable knowledge base. It will fo
 | Search | Users can search current published documentation in Arabic, English or mixed-language queries, including titles, keywords, errors, descriptions, solutions and SQL/code text. A database-driven ERP dictionary expands equivalent Arabic and English terms; results are ranked by relevance. |
 | Filters and categories | Users can filter cases by ERP module/category and ERP version, combine filters with search, and browse paginated results. |
 | SQL and code blocks | Cases can include formatted SQL queries or scripts and an explanation of the code. |
-| Audit logs | Managers can review a record of important account, case, and approval activity. |
+| Audit logs | Active managers can search, filter, paginate and inspect read-only records of significant account, case and approval activity. |
+| Manager dashboard | Active managers can view summary counts, edit-request status and outdated requests, case distribution by ERP module, recent activity and seven-day activity charts. |
 | Arabic and English | The application supports both languages. Arabic screens should support right-to-left layout. |
 | Basic attachments | Users can attach relevant files to a case. |
 
@@ -34,6 +35,7 @@ The first release (MVP) should be a practical, usable knowledge base. It will fo
 - AI-powered, semantic and vector search; postponed until further notice. External translation/search services are not required for the MVP.
 - ERP system integrations
 - Advanced notification features
+- PDF export of documentation and reports (Milestone 14 deferred until after MVP, decision dated 2026-12-16). Uploading and downloading PDF attachments remains in scope.
 
 In-app edit decision and manager case-update notifications are included in the MVP. Direct messages and email alerts are outside the MVP.
 
@@ -53,7 +55,8 @@ In-app edit decision and manager case-update notifications are included in the M
 - Approve or reject employee registration requests.
 - Directly edit eligible published cases without another manager's approval; resolve any pending request before editing another user's case. Preserve original ownership and earlier revisions; notify the original owner when editing someone else's case.
 - Open **Review request** from the in-app review queue, compare both versions side by side, and approve or reject. Enter feedback before rejecting.
-- View audit logs and track knowledge-base activity.
+- View, search and filter audit logs and inspect event details.
+- View the manager dashboard to monitor account and review workload, documentation coverage and recent activity.
 - Deactivate accounts.
 - Use employee capabilities where applicable.
 
@@ -77,7 +80,7 @@ In-app edit decision and manager case-update notifications are included in the M
 - As a manager, I want to directly correct eligible published cases so that urgent or necessary documentation changes do not require another manager's approval.
 - As a manager, I want to view audit logs so that I can understand important activity in the knowledge base.
 - As a manager, I want to deactivate accounts so that access can be removed when needed.
-- As a manager, I want to track activity in the knowledge base so that I can monitor its use and contribution.
+- As a manager, I want a dashboard with pending registrations, request outcomes, published case counts and activity charts so that I can prioritize reviews and monitor documentation coverage.
 
 ## 5. Case documentation form
 
@@ -117,6 +120,9 @@ SQL queries and scripts must be displayed as code, separate from their explanato
 10. A direct manager edit of another user's case must create a private in-app notification for the original owner. Publication, audit logging and notification creation must succeed or roll back together. Own-case edits do not create a manager-update notification.
 11. Publishing a new version of an existing case must check the base revision and protect against concurrent updates. An outdated edit or proposal cannot overwrite a newer published revision.
 
+12. Only active managers may retrieve audit records or dashboard statistics. Audit records cannot be edited or deleted through the application; metadata must not include passwords, tokens or file contents.
+13. Dashboard current-state counts must come from authoritative business records, not historical audit totals. Outdated requests remain a subset of Pending. Activity trends use recorded audit events.
+
 ## Edit request workflow
 
 1. An employee opens another user's published case, edits the documentation, and submits a complete proposed revision for review.
@@ -148,12 +154,12 @@ SQL queries and scripts must be displayed as code, separate from their explanato
 - An employee can request an account, receive manager approval, sign in, and sign out.
 - An approved employee can create a case, find it through search or filters, and edit it.
 - An employee can propose a change to another employee's case, and a manager can approve or reject it without losing the published version before approval.
-- A manager can review registration requests, deactivate accounts, and inspect audit activity.
+- A manager can review registration requests, deactivate accounts, inspect and filter audit activity, and view accurate dashboard statistics; employees cannot access these administrative views.
 - A manager can directly edit another user's case without approval when no request is pending; ownership and history remain intact, and the original owner receives a private notification.
 - Employees cannot directly edit other users' cases, and failed or stale edits do not publish changes or create notifications.
 - Users can document and read and write cases in English or Arabic, including optional code and attachments.
 
-## Additional MVP requirements â€” edit-request protection and tracking (2026-12-07)
+## Additional MVP requirements — edit-request protection and tracking (2026-12-07)
 
 - Only one pending edit request is allowed per case, regardless of requester or base revision. New employee proposals and non-owner manager direct edits are blocked until the pending request is resolved. Original authors, including manager owners, retain direct editing rights subject to ordinary validation and concurrency checks.
 - An owner edit may make a pending proposal outdated. It remains pending and cannot be approved; a manager must reject it with a nonblank explanatory note. Approval or rejection releases the pending restriction.
@@ -177,3 +183,9 @@ Attachments are optional. Users may add files at case creation, direct editing o
 Editing may retain all, retain selected, or remove all previous attachments from the new revision, and add new files. Previous published revisions and their attachments remain unchanged. Approval publishes the proposed snapshot; rejection keeps the current published snapshot unchanged. No standalone upload, deletion of published files, server-side draft storage or resumable upload is in MVP scope.
 
 Active staff may access published attachments, including history. Unpublished pending and rejected proposal files are accessible only to the requester and active managers. Other staff, including the case owner, cannot access these private files. Images support inline preview; other formats are downloads. Attachment metadata excludes uploader identities and binary data. Staff must avoid identifying or sensitive content in file names and file contents. Malware scanning and comprehensive authorization verification are mandatory before shared deployment.
+
+## Milestone 15 - Manager audit logs and dashboard (2026-12-16)
+
+Managers can browse audit events by actor, action, target type, target ID, outcome and date range; search actor name/email and action/target text; sort chronologically; and open individual details. The event actor may be absent for system activity. Actor names and emails reflect current account information, not historical identity snapshots. Audit records cover significant successful business operations and initial manager provisioning; ordinary reads, searches, failed attempts and login activity are not covered by this MVP audit trail. This is not a tamper-proof security monitoring system. Preserve audit history; formal retention and privileged-access controls require company approval before deployment.
+
+The dashboard displays active/deactivated employees (excluding managers), pending registrations, currently published cases, pending/approved/rejected edit requests and the outdated pending subset, case counts by current ERP module, seven UTC calendar days of activity including zero-count days, and up to ten recent audit events. The UI presents summary cards, status and module charts, activity trends and recent activity. Frontend charts remain planned. Current counts are calculated from business tables and may change while the dashboard is loading. No advanced analytics, audit export or new reporting infrastructure is required for MVP.

@@ -7,11 +7,13 @@ using ErpKnowledgeBase.Api.Setup;
 using ErpKnowledgeBase.Api.Authorization;
 using Microsoft.AspNetCore.Authorization;
 using ErpKnowledgeBase.Api.Services.Search;
+using ErpKnowledgeBase.Api.Services.Attachments;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddScoped<SearchQueryExpansionService>();
 builder.Services.AddScoped<SearchQueryExpansionService>();
 builder.Services.AddScoped<CaseSearchService>();
+builder.Services.AddScoped<AttachmentValidationService>();
 
 // =====================================================
 // 1. DATABASE CONFIGURATION

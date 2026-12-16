@@ -143,7 +143,7 @@ Employees enter at least one keyword. The API trims and normalizes terms before 
 
 ### Bilingual search terminology
 
-The terminology dictionary is independent of case and revision ownership. It groups equivalent ERP expressions under language-independent concepts. The approved model is configured in EF Core; migration and initial seed application are pending.
+The terminology dictionary is independent of case and revision ownership. It groups equivalent ERP expressions under language-independent concepts. The approved model is configured in EF Core; migration and initial seed application were reported complete in Milestone 12 (108 concepts, 518 terms).
 
 ```mermaid
 erDiagram
@@ -176,7 +176,7 @@ erDiagram
 - Application initialization sets active status and UTC creation timestamps. Normalization and dictionary validation are application responsibilities. SQL collation determines database equality behavior; verify it against canonical term matching before seeding.
 - One concept may contain multiple translations, plurals and phrases; a normalized term can belong to more than one concept when genuinely ambiguous. `IsSynonym` distinguishes lower-priority related expressions from equivalents.
 - Controlled dictionary seeding must be repeatable and must not silently overwrite manually maintained terms. No changes to case revision content, ownership or current pointers are required for dictionary maintenance.
-- Search applies only to current published revisions, using compatible normalized searchable text and literal matching. The normalized-content representation is a pending implementation decision; any additional columns, functions or indexes will be documented and migrated separately if needed. Existing text is preserved. No attachment bytes or private feedback are searched.
+- Search applies only to current published revisions, using compatible normalized searchable text and literal matching. Milestone 12 uses the mapped SQL scalar function `dbo.NormalizeSearchText` for compatible normalization; SQL translation, normalization parity and performance remain to be verified. Existing text is preserved. No attachment bytes or private feedback are searched.
 
 ## 5. Edit requests and publication
 
@@ -264,6 +264,14 @@ The API checks `AuthorUserId` to determine ownership. Direct editing is permitte
 
 Audit registrations, account decisions, deactivations, case publications, edit proposals, reviews, and relevant administrative changes. Use `CaseUpdated` for own-case edits and `CaseUpdatedByManager` for a manager's direct edit of another user's case. Restrict audit access to authorized managers. Exclude credentials, tokens, and file contents from audit metadata.
 
+### Audit retrieval and dashboard aggregation (Milestone 15)
+
+Reuse the existing `AuditLogs` table: `AuditLogId` is a bigint primary key; `ActorUserId` is nullable with restricted FK deletion; `Action`, `TargetType` and `TargetId` are required strings up to 100 characters; `Outcome` is required up to 50 characters; `Metadata` is nullable nvarchar(max). The existing `OccurredAtUtc` index supports chronological reads. Query with no tracking, project authorized actor details through the nullable user relationship, and order by timestamp and ID in the same direction. Names/emails are current user values, not historical snapshots. List queries exclude metadata; details retrieve it. No application update/delete operation is exposed for audit logs.
+
+Dashboard aggregates use existing tables: `Users` joined through Identity role assignments for active/deactivated employees excluding managers; `RegistrationRequests` for pending registrations; `Cases` joined to the current published `CaseRevisions` and `Modules` for case totals/distribution; `CaseEditRequests` for status counts and pending base/current mismatch; `AuditLogs` for successful activity grouped by UTC date and action, and the latest ten events. Published counts require a current pointer and both publication fields; modules without published cases are omitted. Outdated requests are counted within Pending. Daily counts combine direct owner and manager case edits, separately from proposal decisions. Fill missing dates with zeros in the API. Separate reads are not a consistent database snapshot under concurrent writes.
+
+No new table, column, index or migration is required for this milestone. Assess actual query plans and performance before introducing composite indexes or precomputed summaries. Protect audit storage from unauthorized privileged access; retention and backup requirements remain deployment decisions.
+
 ## 7. MVP verification
 
 - [ ] A pending account has no protected access. An active manager can approve or reject its registration.
@@ -279,8 +287,10 @@ Audit registrations, account decisions, deactivations, case publications, edit p
 - [ ] Historical revisions show their own keywords, related cases, and attachments.
 - [ ] Case, history, search, and attachment responses preserve author anonymity for employees.
 - [ ] Arabic text and SQL snippets display correctly. Downloads follow revision permissions.
+- [ ] Manager audit pages and details match stored records, with no employee access or read-side mutations.
+- [ ] Dashboard counts match authoritative tables; module totals reconcile and outdated pending counts never exceed pending totals.
 
-## Additional database decisions â€” pending-request protection (2026-12-07)
+## Additional database decisions — pending-request protection (2026-12-07)
 
 - EF Core configures UX_CaseEditRequests_Pending as a filtered unique index on CaseId with filter [Status] = 'Pending'. Approved and rejected request history is unaffected. The migration must be included with the backend changes.
 - Submission writes the proposed revision (PublishedVersionNumber and PublishedAtUtc both NULL), keywords, related links, copied attachment bytes and metadata, pending request and EditRequestSubmitted audit event in a single serializable transaction. Failure rolls back all writes and leaves CurrentPublishedRevisionId unchanged.

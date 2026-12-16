@@ -63,11 +63,11 @@ flowchart TB
 | Component | Responsibility |
 |---|---|
 | Tauri desktop shell | Windows application lifecycle, WebView integration and approved native capabilities. |
-| React / TypeScript frontend | Case forms, published history, search, account flows, manager review, notifications and accessible Arabic/English presentation. |
+| React / TypeScript frontend | Case forms, published history, search, account flows, manager review, audit browsing, dashboard charts, notifications and accessible Arabic/English presentation. |
 | ASP.NET Core API | REST interface, input validation, application workflows, resource permissions and consistent error responses. |
 | Identity and authorization | Credential handling, authenticated sessions, roles, account lifecycle and server-side resource access checks. |
 | Case and revision management | Case creation, direct publication, immutable revision content, proposal submission and manager decisions. |
-| Supporting application capabilities | Module lookup, published-content search, attachment access, private notifications and audit events. |
+| Supporting application capabilities | Module lookup, published-content search, attachment access, private notifications, audit recording/retrieval and manager dashboard aggregation. |
 | EF Core | Relational mapping, parameterized queries, change tracking, migrations and transaction coordination. |
 | SQL Server | Authoritative relational storage for users, cases, revisions, edit requests, attachments, notifications and audit records. |
 
@@ -115,7 +115,7 @@ Use supported and compatible versions and pin dependencies during implementation
 
 Employees request access using a work email. Manager approval activates an account; rejection or deactivation prevents protected access while preserving history. The first manager is provisioned through controlled administration, not public registration. Role and active-account checks are performed on the server, including requests carrying previously issued credentials.
 
-Employees access published documentation and their own proposals. Managers additionally access identifiable authorship, review queues and audit information. Employees may edit their own cases directly but propose changes to another author's case. Managers may directly edit eligible cases while retaining the original owner. Detailed permissions and acceptance criteria are maintained in Requirements.
+Employees access published documentation and their own proposals. Managers additionally access identifiable authorship, review queues, audit information and administrative dashboard statistics. Employees may edit their own cases directly but propose changes to another author's case. Managers may directly edit eligible cases while retaining the original owner. Detailed permissions and acceptance criteria are maintained in Requirements.
 
 ### 3.2 Documentation lifecycle
 
@@ -140,7 +140,7 @@ flowchart TD
 
 ### 3.3 Manager review and notifications
 
-The manager review interface compares the original base, the proposed documentation and, when useful, the current published documentation. Providing the current snapshot helps explain conflicts caused by intervening owner edits. This is an agreed direction for Milestone 10 implementation, not a claim that review endpoints are already complete.
+The manager review interface compares the original base, the proposed documentation and, when useful, the current published documentation. Providing the current snapshot helps explain conflicts caused by intervening owner edits. The review API is implemented through Milestone 10; the desktop review interface remains planned.
 
 Approval publishes the proposed revision only if its base is still current. Rejection requires nonblank feedback and preserves the proposal for authorized review. Decisions, relevant publication changes, audit events and requester notifications form one atomic operation. Failed decisions produce no success notification.
 
@@ -174,6 +174,12 @@ The client supports Arabic and English labels and right-to-left layout where app
 All attachment access passes through authorized API operations. Files and their metadata are associated with specific revisions and stored in SQL Server. Historical attachments remain available according to revision access rules. Authorized users may retrieve proposal attachments through permitted review workflows; ordinary published-case endpoints do not expose unpublished content.
 
 Case responses contain metadata, not file bytes. The client retrieves the binary content separately when displaying or downloading a permitted attachment. Uploads require type, size and content validation, safe filenames and company-approved scanning controls where applicable. File limits and allowlists are defined in Requirements; malware scanning and deployment validation remain release gates.
+
+### 3.6 Manager audit and dashboard
+
+The desktop manager area provides a read-only audit browser and a separate dashboard. The API enforces active-manager authorization independently of UI visibility. Audit responses use restricted DTOs; list views omit operational metadata until event details are requested. Sensitive administrative responses must not be cached. Employee-facing APIs remain separate and preserve contributor anonymity.
+
+Dashboard statistics are calculated on demand from authoritative SQL Server business tables, with historical audit events supplying activity trends. The client renders summary cards, request status and module charts, seven-day activity trends and recent activity. No separate reporting database, background aggregation service or analytics deployment is needed. Independent aggregate queries can observe concurrent changes; the dashboard is an operational overview rather than a transaction-consistent financial report. Audit records are business activity history, not a substitute for diagnostic logging, security monitoring or tamper-resistant storage.
 
 ## 4. Data architecture and consistency
 
@@ -268,7 +274,7 @@ Before migration, obtain IT approval, provision licensed infrastructure and rehe
 
 ### 8.1 MVP exclusions
 
-AI-generated solutions, direct ERP integrations, mobile support, offline editing, real-time collaboration, external notification channels, automatic updates, user-managed drafts and PDF export are outside the approved architecture scope unless separately approved. Enterprise SSO is deferred unless required by company policy.
+AI-generated solutions, direct ERP integrations, mobile support, offline editing, real-time collaboration, external notification channels, automatic updates, user-managed drafts and PDF export are outside the MVP. Milestone 14 PDF export was explicitly deferred on 2026-12-16; PDF attachments remain supported. Enterprise SSO is deferred unless required by company policy.
 
 ### 8.2 Risks and open decisions
 
@@ -286,9 +292,9 @@ AI-generated solutions, direct ERP integrations, mobile support, offline editing
 
 The backend baseline through Milestone 9 includes account approval and access checks, case creation and published history, direct editing, employee proposal submission and private request retrieval. The developer reported completion of the Milestone 9 manual tests, including concurrency, authorization and database integrity checks. These results have not been independently reproduced here.
 
-Manager review and notifications through Milestone 11 have developer-reported manual verification. Milestones 12 and 13 implementation and compilation are developer-reported; comprehensive search and attachment verification remains deferred. Manager audit retrieval, desktop implementation and deployment validation remain upcoming. PDF export requires separate scope approval; AI search remains postponed.
+Manager review and notifications through Milestone 11 have developer-reported manual verification. Milestones 12 and 13 implementation and compilation are developer-reported; comprehensive search and attachment verification remains deferred. Manager audit retrieval and dashboard API implementation/build through Milestone 15.7 are developer-reported; comprehensive audit/dashboard verification remains deferred. Final backend security review, desktop implementation and deployment validation remain upcoming. PDF export is deferred until after MVP; AI search remains postponed.
 
-Architecture acceptance requires verification of server-enforced permissions and anonymity, immutable history, atomic writes, conflict handling, attachment authorization, bilingual presentation and backup/restore. Detailed test procedures and bug history should be maintained separately; this section is not a substitute for test evidence.
+Architecture acceptance requires verification of server-enforced permissions and anonymity, immutable history, atomic writes, conflict handling, attachment authorization, manager-only audit/dashboard access, aggregate correctness, bilingual presentation and backup/restore. Detailed test procedures and bug history should be maintained separately; this section is not a substitute for test evidence.
 
 ## 9. Related documentation and references
 
