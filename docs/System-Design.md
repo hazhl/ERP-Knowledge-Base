@@ -4,7 +4,7 @@
 |---|---|
 | Purpose | Architecture and high-level technical design |
 | Status | MVP architecture baseline; implementation in progress |
-| Revision date | 2026-12-15 |
+| Revision date | 2026-12-16 |
 | Target platform | Windows desktop |
 | Deployment | Local development, followed by centralized company hosting after approval |
 | Companion documents | [Requirements](Requirements.md), [Database Design](Database-Design.md) |
@@ -104,7 +104,7 @@ Production communication uses HTTPS over an approved company network path. SQL S
 | Identity | ASP.NET Core Identity; bearer-token authentication |
 | Persistence | Entity Framework Core, Microsoft SQL Server |
 | Attachment storage | SQL Server binary content and metadata |
-| Search | Parameterized relational search initially; evaluate Full-Text Search if justified |
+| Search | SQL Server and EF Core relational search with database-driven Arabic-English terminology expansion and relevance ranking |
 | Version control | Git, approved GitHub/company repository |
 
 Use supported and compatible versions and pin dependencies during implementation. Production SQL Server must be appropriately licensed; Developer Edition is for development and testing, not production.
@@ -148,7 +148,24 @@ A direct manager edit of another user's case also creates an audit event and a p
 
 ### 3.4 Search and content presentation
 
-Ordinary search and published history exclude unpublished proposals. Search operates on current published content and keywords, with ERP module and supported metadata filters. Start with parameterized relational queries; evaluate SQL Server Full-Text Search against realistic Arabic/English queries, error substrings and identifiers before adopting it.
+Ordinary search and published history exclude unpublished proposals; search additionally excludes superseded published revisions. Extend the existing `GET /api/cases` list endpoint with optional query, module and ERP version filters, relevance ordering and pagination while preserving existing client behavior.
+
+The API contains a search normalization component and a bilingual query expansion component. SQL Server stores language-independent ERP concepts and their Arabic/English terms. The expansion component identifies known multi-word phrases first, expands active terms in both directions, preserves unmatched input and deduplicates equivalent concepts. Each distinct concept must match at least one searchable field through one of its alternatives. Ambiguous mappings are handled explicitly rather than blindly expanding unrelated meanings.
+
+The relational query restricts candidates to current published revisions, applies filters, scores field matches and orders/paginates before projecting role-appropriate results. Original matches receive preference over translations and lower-priority synonyms; equivalent hits within a field/concept do not accumulate duplicate credit. Use parameterized literal substring matching for error strings and SQL identifiers, not executable SQL from documentation. Arabic normalization must be compatible between the query and searchable content; original revision content stays unchanged. The exact normalized-content representation, collation and query translation will be validated during implementation.
+
+```mermaid
+flowchart LR
+    UI[Desktop search] --> API[Cases API]
+    API --> N[Text normalization]
+    N --> X[Query expansion]
+    X --> T[(SearchConcepts and SearchTerms)]
+    X --> Q[Filter and rank current revisions]
+    Q --> DB[(SQL Server case data)]
+    Q --> DTO[Role-appropriate paginated results]
+```
+
+Search components remain inside the existing single API deployment. No AI model, external translation service, vector database or independent search server is required. Full-text search is a possible future optimization, not a substitute for bilingual terminology mapping. Measure real Arabic/English queries and SQL identifiers before changing the indexing strategy.
 
 The client supports Arabic and English labels and right-to-left layout where appropriate. Technical code and SQL remain left-to-right and are rendered as inert text, never executed. Case content supports Unicode and mixed-language documentation.
 
@@ -203,7 +220,7 @@ Work-email validation alone does not prove ownership. Company-approved verificat
 | One pending proposal per case | Avoids competing review decisions and simplifies manager workflow. | Serializes employee proposals; outdated requests require prompt manager resolution. Owners retain direct editing rights. |
 | Store attachment bytes in SQL Server instead of separate filesystem/object storage | Keeps content, metadata, revision associations and backup/restore in one transactional system. | Larger database, transaction logs and backups; limit upload sizes and monitor capacity. Revisit storage strategy if usage warrants. |
 | Role-specific DTOs rather than returning entities | Enforces the response boundary and preserves employee anonymity. | Additional projections and tests; reuse safe common models without sharing restricted properties. |
-| Relational search before dedicated search infrastructure | Lower operating complexity for an internal MVP. | Search relevance and Arabic/identifier matching may be limited; benchmark and add full-text or specialist search only if needed. |
+| Database-driven bilingual relational search | Arabic and English ERP terminology can evolve without external services; preserves literal technical identifiers. | Cross-language coverage depends on maintained mappings; substring queries and scoring need realistic benchmarks. AI and dedicated search infrastructure are deferred. |
 | Identity-managed authentication rather than immediate enterprise SSO | Enables local development and approved-account workflow without external integration. | Account verification and credential lifecycle remain application responsibilities; adopt enterprise SSO if company policy requires it. |
 
 These decisions are architecture-level baselines, not an obligation to introduce every possible pattern. If a decision changes, record its context, alternatives and consequences in an ADR and update the relevant design sections. Avoid maintaining duplicate decision histories in this document.
@@ -269,7 +286,7 @@ AI-generated solutions, direct ERP integrations, mobile support, offline editing
 
 The backend baseline through Milestone 9 includes account approval and access checks, case creation and published history, direct editing, employee proposal submission and private request retrieval. The developer reported completion of the Milestone 9 manual tests, including concurrency, authorization and database integrity checks. These results have not been independently reproduced here.
 
-Milestone 10 introduces manager review and decision endpoints. The proposed manager response models support three revision snapshots and computed review eligibility. Notification retrieval, search, full attachment operations, audit retrieval, desktop implementation and deployment validation remain to be completed or verified. PDF export requires separate scope approval.
+Manager review and personal notification endpoints through Milestone 11 have developer-reported manual verification. Milestone 12 bilingual search is in implementation: dictionary entities and EF Core mappings have been created, with migration, seeding, normalization, query expansion, search integration and validation pending. Full attachment operations, audit retrieval, desktop implementation and deployment validation remain upcoming. PDF export requires separate scope approval; AI search is postponed until further notice.
 
 Architecture acceptance requires verification of server-enforced permissions and anonymity, immutable history, atomic writes, conflict handling, attachment authorization, bilingual presentation and backup/restore. Detailed test procedures and bug history should be maintained separately; this section is not a substitute for test evidence.
 

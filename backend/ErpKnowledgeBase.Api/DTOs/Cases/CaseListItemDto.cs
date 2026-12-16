@@ -32,6 +32,15 @@ public class CaseListItemDto
 
     public List<string> Keywords { get; set; } = new();
 
+
+    /// <summary>
+    /// Calculated relevance score for a search result.
+    /// Null when browsing without search terms.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? RelevanceScore { get; set; }
+
+
     // Manager-only authorship information
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

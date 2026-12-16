@@ -190,8 +190,15 @@ namespace ErpKnowledgeBase.Api.Migrations
 
                     b.HasKey("EditRequestId");
 
+                    b.HasIndex("CaseId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_CaseEditRequests_Pending")
+                        .HasFilter("[Status] = 'Pending'");
+
                     b.HasIndex("ProposedRevisionId")
                         .IsUnique();
+
+                    b.HasIndex("RequestedByUserId");
 
                     b.HasIndex("ReviewedByUserId");
 
@@ -200,11 +207,6 @@ namespace ErpKnowledgeBase.Api.Migrations
                     b.HasIndex("CaseId", "ProposedRevisionId");
 
                     b.HasIndex("Status", "SubmittedAtUtc");
-
-                    b.HasIndex("RequestedByUserId", "CaseId", "BaseRevisionId")
-                        .IsUnique()
-                        .HasDatabaseName("UX_CaseEditRequests_Pending")
-                        .HasFilter("[Status] = 'Pending'");
 
                     b.ToTable("CaseEditRequests", null, t =>
                         {
@@ -443,6 +445,104 @@ namespace ErpKnowledgeBase.Api.Migrations
                     b.ToTable("RegistrationRequests", null, t =>
                         {
                             t.HasCheckConstraint("CK_RegistrationRequests_Review", "(\r\n                        ([Status] = 'Pending'\r\n                            AND [ReviewedByUserId] IS NULL\r\n                            AND [ReviewedAtUtc] IS NULL)\r\n                        OR\r\n                        ([Status] IN ('Approved', 'Rejected')\r\n                            AND [ReviewedByUserId] IS NOT NULL\r\n                            AND [ReviewedAtUtc] IS NOT NULL)\r\n                    )");
+                        });
+                });
+
+            modelBuilder.Entity("ErpKnowledgeBase.Api.Entities.SearchConcept", b =>
+                {
+                    b.Property<int>("ConceptId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ConceptId"));
+
+                    b.Property<string>("ConceptKey")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime?>("UpdatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("ConceptId");
+
+                    b.HasIndex("ConceptKey")
+                        .IsUnique()
+                        .HasDatabaseName("UX_SearchConcepts_ConceptKey");
+
+                    b.ToTable("SearchConcepts", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SearchConcepts_ConceptKey", "LEN(LTRIM(RTRIM([ConceptKey]))) > 0");
+                        });
+                });
+
+            modelBuilder.Entity("ErpKnowledgeBase.Api.Entities.SearchTerm", b =>
+                {
+                    b.Property<int>("SearchTermId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("SearchTermId"));
+
+                    b.Property<int>("ConceptId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsSynonym")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("LanguageCode")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(10)");
+
+                    b.Property<string>("NormalizedTerm")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .IsUnicode(true)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("Term")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .IsUnicode(true)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<DateTime?>("UpdatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("SearchTermId");
+
+                    b.HasIndex("NormalizedTerm")
+                        .HasDatabaseName("IX_SearchTerms_NormalizedTerm");
+
+                    b.HasIndex("ConceptId", "LanguageCode", "NormalizedTerm")
+                        .IsUnique()
+                        .HasDatabaseName("UX_SearchTerms_Concept_Language_Term");
+
+                    b.ToTable("SearchTerms", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SearchTerms_LanguageCode", "[LanguageCode] IN ('ar', 'en')");
+
+                            t.HasCheckConstraint("CK_SearchTerms_NormalizedTerm", "LEN(LTRIM(RTRIM([NormalizedTerm]))) > 0");
+
+                            t.HasCheckConstraint("CK_SearchTerms_Term", "LEN(LTRIM(RTRIM([Term]))) > 0");
                         });
                 });
 
@@ -851,6 +951,17 @@ namespace ErpKnowledgeBase.Api.Migrations
                     b.Navigation("ReviewedBy");
                 });
 
+            modelBuilder.Entity("ErpKnowledgeBase.Api.Entities.SearchTerm", b =>
+                {
+                    b.HasOne("ErpKnowledgeBase.Api.Entities.SearchConcept", "Concept")
+                        .WithMany("Terms")
+                        .HasForeignKey("ConceptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Concept");
+                });
+
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<string>", b =>
                 {
                     b.HasOne("Microsoft.AspNetCore.Identity.IdentityRole", null)
@@ -924,6 +1035,11 @@ namespace ErpKnowledgeBase.Api.Migrations
             modelBuilder.Entity("ErpKnowledgeBase.Api.Entities.Module", b =>
                 {
                     b.Navigation("CaseRevisions");
+                });
+
+            modelBuilder.Entity("ErpKnowledgeBase.Api.Entities.SearchConcept", b =>
+                {
+                    b.Navigation("Terms");
                 });
 #pragma warning restore 612, 618
         }

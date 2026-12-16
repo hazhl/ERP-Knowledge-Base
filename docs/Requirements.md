@@ -22,8 +22,8 @@ The first release (MVP) should be a practical, usable knowledge base. It will fo
 | Request edits to another employee's documentation | Employees can submit proposed changes for review; the proposal remains unpublished until approval. Only one pending request per case is allowed. |
 | Manager review | Managers open pending requests in an in-app review queue and compare the published version the employee started from with the proposed version side by side. Approval publishes the proposal as a new version. Rejection requires written feedback. | 
 | In-app notifications | The requester receives an approval or rejection notification, including rejection feedback when rejected. The original case owner receives a notification when a manager directly edits their case; editing one's own case does not create this notification. |
-| Search | Users can search cases by title, keywords, problem description, and error message. |
-| Filters and categories | Users can filter cases by ERP module/category and other available case metadata. |
+| Search | Users can search current published documentation in Arabic, English or mixed-language queries, including titles, keywords, errors, descriptions, solutions and SQL/code text. A database-driven ERP dictionary expands equivalent Arabic and English terms; results are ranked by relevance. |
+| Filters and categories | Users can filter cases by ERP module/category and ERP version, combine filters with search, and browse paginated results. |
 | SQL and code blocks | Cases can include formatted SQL queries or scripts and an explanation of the code. |
 | Audit logs | Managers can review a record of important account, case, and approval activity. |
 | Arabic and English | The application supports both languages. Arabic screens should support right-to-left layout. |
@@ -31,7 +31,7 @@ The first release (MVP) should be a practical, usable knowledge base. It will fo
 
 ### Out of scope for the MVP
 
-- AI-powered search
+- AI-powered, semantic and vector search; postponed until further notice. External translation/search services are not required for the MVP.
 - ERP system integrations
 - Advanced notification features
 
@@ -109,7 +109,7 @@ SQL queries and scripts must be displayed as code, separate from their explanato
 2. The application must enforce employee and manager permissions for protected actions.
 3. Employees must be able to create cases and edit their own cases.
 4. An employee's proposed change to another person's case must go through manager review. The proposal must not change the published case before approval.
-5. Search must support case text, keywords, and error messages. Users must be able to narrow results using categories/ERP modules.
+5. Search must support Arabic, English and mixed-language documentation, expand known bilingual ERP terminology in both directions, and allow filtering by ERP module and version. Only current published revisions are searchable; employee anonymity remains mandatory.
 6. Case fields marked required above must be provided before a case can be submitted.
 7. Important actions, including account decisions, case creation and edits, edit-request decisions, and account deactivation, must be recorded in audit logs.
 8. The interface must be usable in English and Arabic, including right-to-left presentation for Arabic.
@@ -132,6 +132,16 @@ SQL queries and scripts must be displayed as code, separate from their explanato
 3. The original owner and earlier revisions are preserved. The manager is recorded as the revision submitter and audit actor.
 4. If the manager is not the original owner, the API creates a private notification for the owner referencing the new revision in the same transaction. The inbox uses a generic manager label rather than exposing the manager's identity.
 5. If the base revision is outdated or the update fails, no revision, audit success event or notification is committed. An owner edit may make a pending proposal outdated; it must be rejected with feedback before a fresh proposal can be submitted.
+
+### Bilingual search requirements
+
+- Search all current published titles, keywords, problem descriptions, error messages, root causes, solutions, troubleshooting steps, SQL scripts, code explanations, verification steps and warnings/risks. SQL identifiers are searchable as literal text; scripts are never executed by search.
+- Users can find Arabic-only cases using Arabic queries and English-only cases using English queries. A maintained ERP terminology dictionary supports bidirectional cross-language matching, including common variants, plurals and recognized multi-word phrases (e.g. فاتورة / invoice; مركز تكلفة / cost center). Unknown terms retain ordinary text matching; arbitrary sentence translation is not guaranteed.
+- Apply compatible normalization to input and searchable content, including case-insensitive Latin matching, Arabic Alef variants, diacritics and tatweel handling. Preserve original documentation and SQL text unchanged.
+- Match all distinct query concepts, with any equivalent term satisfying its concept. Recognize known phrases before individual terms. Combine matches with optional module and ERP version filters; rank results by relevance and support deterministic pagination and sorting. Empty search permits filter-only browsing; no matches return an empty collection.
+- Do not search unpublished proposals, superseded revisions, private decision feedback, author identities or attachment file contents. Employees must not receive protected identities in search results. Managers retain existing authorized authorship access.
+- Search must execute filtering, scoring, sorting and pagination server-side. Dictionary maintenance uses controlled database seeding/updates in the MVP; an administration UI is deferred.
+- AI search remains outside the MVP until explicitly approved. Acceptance requires representative Arabic-only, English-only, cross-language and mixed-language cases, literal SQL identifier matching, filter combinations, privacy checks and realistic performance validation.
 
 ## 7. MVP success criteria
 

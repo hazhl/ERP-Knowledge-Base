@@ -1,7 +1,7 @@
 # ERP Knowledge Base — API Design
 
-**Baseline:** Milestone 11, 15 December 2026  
-**Status:** Development API; notification implementation and integration tests completed locally (developer-reported); Milestone 11 commit pending.
+**Baseline:** Milestone 12, 16 December 2026  
+**Status:** Development API; Milestone 12 search implementation reported complete locally. Comprehensive search runtime, security and performance verification is deferred.
 
 ## 1. Purpose and conventions
 
@@ -19,7 +19,7 @@ Case list, personal requests, manager pending queue and notifications accept `pa
 
 ## 2. Endpoint catalog
 
-`Staff` = ActiveStaffRole; `Employee` = active employee excluding managers; `Manager` = ManagerOnly. Success codes below describe the current implementation contract; Milestone 11 contracts reflect the agreed local implementation and developer-reported tests.
+`Staff` = ActiveStaffRole; `Employee` = active employee excluding managers; `Manager` = ManagerOnly. Success codes below describe the current implementation contract; Milestone 11 notification tests are developer-reported; Milestone 12 search contracts reflect the local implementation, pending comprehensive verification.
 
 | Method | Route | Access | Success | Purpose |
 |---|---|---|---|---|
@@ -35,7 +35,7 @@ Case list, personal requests, manager pending queue and notifications accept `pa
 | POST | `/api/manager/users/{id}/reactivate` | Manager | 200 | Reactivate approved employee |
 | GET | `/api/modules` | Staff | 200 | Active ERP modules |
 | POST | `/api/cases` | Staff | 201 | Create and publish case |
-| GET | `/api/cases` | Staff | 200 | List published cases |
+| GET | `/api/cases` | Staff | 200 | Browse and search current published cases; filter, rank, sort and paginate |
 | GET | `/api/cases/{id}` | Staff | 200 | Current published documentation |
 | PUT | `/api/cases/{id}` | Staff, resource rules | 200 | Direct edit and publish |
 | GET | `/api/cases/{id}/revisions` | Staff | 200 | Published revision history |
@@ -99,6 +99,56 @@ Use an actual active module ID from `/api/modules`. For updates and proposals in
 Case creation returns case ID, revision ID, title, version number, publication time, ownership flag and message; Location identifies the case details route. List items include current revision identity, title, module, problem summary, version, timestamps, ownership and keywords. Details include full documentation, related published cases and attachment metadata. Manager reads can expose authorship; employee reads do not expose other authors. History and individual revision reads expose published revisions only, including for managers.
 
 Direct edits are allowed for owners and eligible managers. A manager editing another user's case must first resolve any pending request; owners may still edit. The base must equal the current revision; successful edits create a new published snapshot, preserve ownership and prior history, and notify the owner when another manager edits their case. A stale base returns 409.
+
+### Bilingual case search and filtering (Milestone 12)
+
+`GET /api/cases` extends the existing list route; no separate search route is required. All query parameters are optional.
+
+| Parameter | Default | Validation / behavior |
+|---|---|---|
+| `search` | null | Maximum 500 characters and 20 normalized whitespace-separated tokens |
+| `moduleId` | null | Positive integer; matches the current revision's module |
+| `erpVersion` | null | Maximum 100 characters; normalized exact comparison when nonblank |
+| `sortBy` | Automatic | `relevance`, `newest`, `oldest`, `title` (trimmed, case-insensitive; maximum 20 characters) |
+| `page` | 1 | Positive integer; calculated offset must fit Int32 |
+| `pageSize` | 20 | Integer from 1 to 100 |
+
+Examples (URL-encode query values in the client):
+
+```http
+GET /api/cases
+GET /api/cases?search=invoice&moduleId=1
+GET /api/cases?search=cost%20center&sortBy=relevance&page=1&pageSize=20
+GET /api/cases?erpVersion=10.0&sortBy=oldest
+```
+
+Arabic, English and mixed-language queries are normalized and expanded using active `SearchConcepts` and `SearchTerms`. The initial seeded vocabulary contains 108 concepts and 518 terms. This is a curated terminology dictionary, not an automatic translator or AI search service. Normalization preserves original stored documentation; it removes selected Arabic diacritics and tatweel, standardizes Alef variants, collapses whitespace and normalizes capitalization. Unknown expressions remain literal search terms. Longest known whitespace-delimited phrases are matched first; repeated expressions and identical nonempty concept sets are merged. Ambiguous dictionary expressions expand across their associated active concepts.
+
+Distinct search groups use AND matching; alternatives and searchable fields within a group use OR. Different groups may match different fields. Searchable fields are title, keywords, problem description, error message, root cause, solution, troubleshooting steps, SQL script, code explanation, verification steps and warnings/risks. Matching is designed as normalized literal substring comparison, including punctuation and SQL identifiers; wildcard behavior requires runtime verification. Version filtering uses normalized equality, not substring matching. Module and version filters are combined with search using AND. Only the current published revision of each case is considered; historical, pending and rejected revisions are excluded for both roles.
+
+Expansion prioritizes original expressions, then higher-weight equivalents, then ordinal term order. Each group is limited to 12 alternatives (including originals); excess dictionary alternatives may be omitted. More than 12 distinct original expressions in one group, or more than 60 total retained terms across groups, results in HTTP 400. Invalid query parameters also return 400. Empty normalized input browses without dictionary expansion. A nonexistent positive module ID or a nonmatching version yields an empty result set rather than a resource lookup error.
+
+#### Relevance and ordering
+
+| Field | Exact score | Partial score |
+|---|---:|---:|
+| Title | 100 | 70 |
+| Keyword | 60 | 40 |
+| Error message | — | 35 |
+| Problem description | — | 25 |
+| Root cause, solution, SQL script (each) | — | 20 |
+| Troubleshooting steps, code explanation (each) | — | 15 |
+| Verification steps, warnings/risks (each) | — | 5 |
+
+Multiply base scores by 1.0 for original expressions, 0.9 for dictionary equivalents, or 0.8 for alternative synonyms. Sum the highest weighted match per field per distinct group; repeated occurrences, multiple equivalent matches and exact/partial matches within the same field/group do not contribute multiple times. Keyword matches are capped at the best keyword contribution per group. The resulting decimal score is a ranking value, not a percentage.
+
+Default ordering is relevance when normalized search groups exist, otherwise newest publication. Explicit relevance without search falls back to newest. Relevance sorts by descending score, publication timestamp and case ID. Newest sorts by descending publication timestamp and case ID; oldest sorts by ascending publication timestamp and case ID; title sorts by stored title under the database collation, then ascending case ID. Count matching cases before pagination. Filtering, ranking, sorting and pagination are designed to execute in SQL Server via EF Core, using the mapped `dbo.NormalizeSearchText` function; actual translation and query performance remain to be verified. Separate count and page queries can observe concurrent changes.
+
+#### Search response
+
+The existing pagination envelope is retained. Additional response properties are `search` (trimmed original input or null), `moduleId`, `erpVersion` (trimmed original filter or null), `sortBy` (effective ordering) and `isSearchApplied` (whether normalized groups exist). Case list items add `relevanceScore` when searching, omitted during ordinary browsing. No match returns HTTP 200 with an empty `items` array, zero `totalCount` and `totalPages`. Out-of-range pages return an empty array with the applicable count metadata.
+
+Authorization remains `ActiveStaffRole`. Employee responses omit manager-only author ID, name and email; managers receive authorized author information. Search results do not contain attachment bytes or unpublished revision content. Original free-text content is not automatically anonymized. The client should use URL-encoded parameters, reset pagination when criteria change and handle HTTP 400 validation responses. AI search is excluded until explicitly approved in the future.
 
 ## 5. Employee edit requests
 
@@ -210,4 +260,4 @@ A failed write must not be assumed successful. Reload before retrying; never bli
 
 ## 9. Scope and remaining work
 
-Personal notification list/count/read endpoints are implemented through Milestone 11. Search/filtering, attachment upload/download, manager audit querying, and final security validation remain upcoming. PDF export is subject to scope approval. No unimplemented route is advertised here. Check the committed Milestone 11 controller and OpenAPI after the push.
+Personal notification list/count/read endpoints are implemented through Milestone 11. Milestone 12 search/filtering and ranking implementation is reported complete locally; comprehensive runtime, authorization, SQL translation and performance tests (12.10) remain pending. Attachment upload/download, manager audit querying and final security validation remain upcoming. PDF export is subject to scope approval. AI search remains excluded until further notice. Verify the committed Milestone 12 code and generated OpenAPI after the push; this document does not certify runtime behavior.

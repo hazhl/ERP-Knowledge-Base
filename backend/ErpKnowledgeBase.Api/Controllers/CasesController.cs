@@ -9,6 +9,8 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using ErpKnowledgeBase.Api.Enums;
 using ErpKnowledgeBase.Api.DTOs.EditRequests;
+using ErpKnowledgeBase.Api.Services.Search;
+using ErpKnowledgeBase.Api.Services.Search.Models;
 
 namespace ErpKnowledgeBase.Api.Controllers;
 
@@ -17,16 +19,35 @@ namespace ErpKnowledgeBase.Api.Controllers;
 [Authorize(Policy = "ActiveStaffRole")]
 public class CasesController : ControllerBase
 {
+
     private readonly ApplicationDbContext _dbContext;
+
     private readonly UserManager<User> _userManager;
+
+    private readonly SearchQueryExpansionService
+        _searchQueryExpansionService;
+
+    private readonly CaseSearchService
+        _caseSearchService;
+
 
     public CasesController(
         ApplicationDbContext dbContext,
-        UserManager<User> userManager)
+        UserManager<User> userManager,
+        SearchQueryExpansionService searchQueryExpansionService,
+        CaseSearchService caseSearchService)
     {
         _dbContext = dbContext;
+
         _userManager = userManager;
+
+        _searchQueryExpansionService =
+            searchQueryExpansionService;
+
+        _caseSearchService =
+            caseSearchService;
     }
+
 
     // =====================================================
     // POST /api/cases
@@ -273,42 +294,15 @@ public class CasesController : ControllerBase
     /// Returns a paginated list of published cases.
     /// Author information is available only to managers.
     /// </summary>
+
     [HttpGet]
     public async Task<IActionResult> GetCases(
-        [FromQuery] int page = 1,
-        [FromQuery] int pageSize = 20)
+        [FromQuery] CaseSearchRequestDto request,
+        CancellationToken cancellationToken)
     {
-        // 1. Validate pagination parameters.
-
-        if (page < 1)
-        {
-            return BadRequest(new
-            {
-                Message = "Page must be greater than or equal to 1."
-            });
-        }
-
-        if (pageSize < 1 || pageSize > 100)
-        {
-            return BadRequest(new
-            {
-                Message = "Page size must be between 1 and 100."
-            });
-        }
-
-        // Prevent integer overflow when calculating the offset.
-
-        var offset = ((long)page - 1) * pageSize;
-
-        if (offset > int.MaxValue)
-        {
-            return BadRequest(new
-            {
-                Message = "The requested page is too large."
-            });
-        }
-
-        // 2. Identify the authenticated user.
+        // =================================================
+        // 1. Identify the authenticated user.
+        // =================================================
 
         var userId = _userManager.GetUserId(User);
 
@@ -319,115 +313,286 @@ public class CasesController : ControllerBase
 
         var isManager = User.IsInRole("Manager");
 
-        // 3. Select only cases with a published current revision.
 
+        // =================================================
+        // 2. Validate and expand the search query.
+        // =================================================
+
+        ExpandedSearchQuery expandedQuery;
+
+        try
+        {
+            expandedQuery =
+                await _searchQueryExpansionService.ExpandAsync(
+                    request.Search,
+                    cancellationToken);
+        }
+        catch (ArgumentException exception)
+            when (exception.ParamName == "search")
+        {
+            return BadRequest(new
+            {
+                Message = exception.Message
+            });
+        }
+
+        var hasSearchTerms = expandedQuery.HasSearchTerms;
+
+        var sortBy = CaseSearchSort.Resolve(
+            request.SortBy,
+            hasSearchTerms);
+
+        // =================================================
+        // 3. Calculate pagination offset.
+        // =================================================
+
+        var offset =
+            ((long)request.Page - 1) * request.PageSize;
+
+        if (offset < 0 || offset > int.MaxValue)
+        {
+            return BadRequest(new
+            {
+                Message = "The requested page is too large."
+            });
+        }
+        // =================================================
+        // 4. Select current published cases only.
+        // =================================================
         var query = _dbContext.Cases
+
             .AsNoTracking()
+
             .Where(c =>
                 c.CurrentPublishedRevisionId != null &&
+
                 c.CurrentPublishedRevision!
                     .PublishedVersionNumber != null &&
+
                 c.CurrentPublishedRevision!
                     .PublishedAtUtc != null);
 
-        // 4. Count published cases.
 
-        var totalCount = await query.CountAsync();
+        // =================================================
+        // 5. Apply module and ERP version filters.
+        // =================================================
 
-        // 5. Retrieve the requested page.
+        query = _caseSearchService.ApplyFilters(
+            query,
+            request);
 
-        var cases = await query
-            .OrderByDescending(c =>
-                c.CurrentPublishedRevision!.PublishedAtUtc)
 
-            .ThenByDescending(c => c.CaseId)
+        // =================================================
+        // 6. Apply bilingual documentation search.
+        // =================================================
+
+        query = _caseSearchService.ApplySearch(
+            query,
+            expandedQuery);
+
+
+        // =================================================
+        // 7. Count matching cases before pagination.
+        // =================================================
+
+        var totalCount = await query.CountAsync(
+            cancellationToken);
+
+
+        // =================================================
+        // 8. Apply relevance scoring and sorting.
+        // =================================================
+
+        var rankedQuery =
+            CaseRelevanceService.ApplyRanking(
+                query,
+                expandedQuery);
+
+
+        IOrderedQueryable<RankedCase> orderedQuery;
+
+        switch (sortBy)
+        {
+            case CaseSearchSort.Relevance:
+
+                orderedQuery = rankedQuery
+
+                    .OrderByDescending(r => r.Score)
+
+                    .ThenByDescending(r =>
+                        r.Case.CurrentPublishedRevision!
+                            .PublishedAtUtc)
+
+                    .ThenByDescending(r => r.Case.CaseId);
+
+                break;
+
+
+            case CaseSearchSort.Oldest:
+
+                orderedQuery = rankedQuery
+
+                    .OrderBy(r =>
+                        r.Case.CurrentPublishedRevision!
+                            .PublishedAtUtc)
+
+                    .ThenBy(r => r.Case.CaseId);
+
+                break;
+
+
+            case CaseSearchSort.Title:
+
+                orderedQuery = rankedQuery
+
+                    .OrderBy(r =>
+                        r.Case.CurrentPublishedRevision!.Title)
+
+                    .ThenBy(r => r.Case.CaseId);
+
+                break;
+
+
+            default:
+
+                orderedQuery = rankedQuery
+
+                    .OrderByDescending(r =>
+                        r.Case.CurrentPublishedRevision!
+                            .PublishedAtUtc)
+
+                    .ThenByDescending(r => r.Case.CaseId);
+
+                break;
+        }
+
+
+
+        // =================================================
+        // 9. Retrieve the requested page of ranked cases.
+        // =================================================
+
+        var cases = await orderedQuery
 
             .Skip((int)offset)
 
-            .Take(pageSize)
+            .Take(request.PageSize)
 
-            .Select(c => new CaseListItemDto
+            .Select(r => new CaseListItemDto
             {
-                CaseId = c.CaseId,
+                CaseId = r.Case.CaseId,
 
                 RevisionId =
-                    c.CurrentPublishedRevision!.RevisionId,
+                    r.Case.CurrentPublishedRevision!.RevisionId,
 
                 Title =
-                    c.CurrentPublishedRevision!.Title,
+                    r.Case.CurrentPublishedRevision!.Title,
 
                 ModuleId =
-                    c.CurrentPublishedRevision!.ModuleId,
+                    r.Case.CurrentPublishedRevision!.ModuleId,
 
                 ModuleName =
-                    c.CurrentPublishedRevision!.Module.Name,
+                    r.Case.CurrentPublishedRevision!.Module.Name,
 
                 ModuleArabicName =
-                    c.CurrentPublishedRevision!.Module.ArabicName,
+                    r.Case.CurrentPublishedRevision!.Module.ArabicName,
 
                 ProblemSummary =
-                    c.CurrentPublishedRevision!.ProblemDescription.Length > 250
-                        ? c.CurrentPublishedRevision!
-                            .ProblemDescription.Substring(0, 250) + "..."
-                        : c.CurrentPublishedRevision!
-                            .ProblemDescription,
+                    r.Case.CurrentPublishedRevision!
+                        .ProblemDescription.Length > 250
+
+                    ? r.Case.CurrentPublishedRevision!
+                        .ProblemDescription.Substring(0, 250) + "..."
+
+                    : r.Case.CurrentPublishedRevision!
+                        .ProblemDescription,
 
                 VersionNumber =
-                    c.CurrentPublishedRevision!
+                    r.Case.CurrentPublishedRevision!
                         .PublishedVersionNumber!.Value,
 
-                CreatedAtUtc = c.CreatedAtUtc,
+                CreatedAtUtc =
+                    r.Case.CreatedAtUtc,
 
                 PublishedAtUtc =
-                    c.CurrentPublishedRevision!
+                    r.Case.CurrentPublishedRevision!
                         .PublishedAtUtc!.Value,
 
-                IsOwner = c.AuthorUserId == userId,
+                IsOwner =
+                    r.Case.AuthorUserId == userId,
 
                 Keywords =
-                    c.CurrentPublishedRevision!.Keywords
+                    r.Case.CurrentPublishedRevision!.Keywords
+
                         .OrderBy(k => k.NormalizedKeyword)
+
                         .Select(k =>
                             k.DisplayKeyword ??
                             k.NormalizedKeyword)
+
                         .ToList(),
 
-                // Only managers receive authorship information.
+
+                // Return relevance only when search is applied.
+
+                RelevanceScore =
+                    hasSearchTerms ? (decimal?)r.Score : null,
+
+
+                // Preserve manager-only authorship information.
 
                 AuthorUserId =
-                    isManager ? c.AuthorUserId : null,
+                    isManager ? r.Case.AuthorUserId : null,
 
                 AuthorName =
-                    isManager ? c.Author.FullName : null,
+                    isManager ? r.Case.Author.FullName : null,
 
                 AuthorEmail =
-                    isManager ? c.Author.Email : null
+                    isManager ? r.Case.Author.Email : null
             })
 
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
-        // 6. Calculate pagination information.
+
+        // =================================================
+        // 10. Calculate pagination metadata.
+        // =================================================
 
         var totalPages = (int)Math.Ceiling(
-            totalCount / (double)pageSize);
+            totalCount / (double)request.PageSize);
 
-        // 7. Return the response.
+
+        // =================================================
+        // 11. Return search results.
+        // =================================================
 
         var response = new PaginatedCasesResponseDto
         {
             Items = cases,
 
-            Page = page,
+            Page = request.Page,
 
-            PageSize = pageSize,
+            PageSize = request.PageSize,
 
             TotalCount = totalCount,
 
             TotalPages = totalPages,
 
-            HasPreviousPage = page > 1 && totalPages > 0,
+            HasPreviousPage =
+                request.Page > 1 && totalPages > 0,
 
-            HasNextPage = page < totalPages
+            HasNextPage =
+                request.Page < totalPages,
+
+            Search = request.Search?.Trim(),
+
+            ModuleId = request.ModuleId,
+
+            ErpVersion = request.ErpVersion?.Trim(),
+
+            SortBy = sortBy,
+
+            IsSearchApplied = hasSearchTerms
         };
 
         return Ok(response);

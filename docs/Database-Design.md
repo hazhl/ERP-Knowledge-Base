@@ -141,6 +141,43 @@ Use Unicode text for Arabic and English content. Long fields such as `SqlScript`
 
 Employees enter at least one keyword. The API trims and normalizes terms before saving them. A voucher case could use `cash sales voucher`, `zero total`, and `ACC_VOU_Vouchers`. Search also matches case content such as the title, error message, or problem description. Automatic keyword generation is outside this draft.
 
+### Bilingual search terminology
+
+The terminology dictionary is independent of case and revision ownership. It groups equivalent ERP expressions under language-independent concepts. The approved model is configured in EF Core; migration and initial seed application are pending.
+
+```mermaid
+erDiagram
+    SearchConcepts ||--o{ SearchTerms : "groups equivalents"
+```
+
+| Table | Column | SQL Server type / constraint |
+|---|---|---|
+| `SearchConcepts` | `ConceptId` | int, PK |
+| | `ConceptKey` | nvarchar(100), required, unique |
+| | `Description` | nvarchar(500), nullable |
+| | `IsActive` | bit, required |
+| | `CreatedAtUtc` | datetime2, required |
+| | `UpdatedAtUtc` | datetime2, nullable |
+| `SearchTerms` | `SearchTermId` | int, PK |
+| | `ConceptId` | int, required FK to SearchConcepts |
+| | `Term` | nvarchar(200), required, original term |
+| | `NormalizedTerm` | nvarchar(200), required, canonical lookup value |
+| | `LanguageCode` | varchar(10), required, ar or en |
+| | `IsSynonym` | bit, required, lower-priority synonym flag |
+| | `IsActive` | bit, required |
+| | `CreatedAtUtc` | datetime2, required |
+| | `UpdatedAtUtc` | datetime2, nullable |
+
+- `UX_SearchConcepts_ConceptKey`: unique concept key.
+- `UX_SearchTerms_Concept_Language_Term`: unique (ConceptId, LanguageCode, NormalizedTerm).
+- `IX_SearchTerms_NormalizedTerm`: lookup index for query expansion.
+- `CK_SearchConcepts_ConceptKey`, `CK_SearchTerms_Term`, `CK_SearchTerms_NormalizedTerm`: reject empty or ordinary space-only strings. Application validation also rejects other whitespace-only values.
+- `CK_SearchTerms_LanguageCode`: restricts MVP language codes to ar and en. FK deletion is restricted; disable terms/concepts via IsActive instead of routine deletion.
+- Application initialization sets active status and UTC creation timestamps. Normalization and dictionary validation are application responsibilities. SQL collation determines database equality behavior; verify it against canonical term matching before seeding.
+- One concept may contain multiple translations, plurals and phrases; a normalized term can belong to more than one concept when genuinely ambiguous. `IsSynonym` distinguishes lower-priority related expressions from equivalents.
+- Controlled dictionary seeding must be repeatable and must not silently overwrite manually maintained terms. No changes to case revision content, ownership or current pointers are required for dictionary maintenance.
+- Search applies only to current published revisions, using compatible normalized searchable text and literal matching. The normalized-content representation is a pending implementation decision; any additional columns, functions or indexes will be documented and migrated separately if needed. Existing text is preserved. No attachment bytes or private feedback are searched.
+
 ## 5. Edit requests and publication
 
 An employee proposing an edit to another user's case creates an unpublished revision. An edit request records who proposed it and how the manager decided. An original author may directly publish a new revision even while a request is pending. An active manager may directly edit another user's case only if no request is pending; another manager's approval is not required. Manager owners retain ownership privileges. Direct edits preserve the original `AuthorUserId` and previous snapshots, and record the editor in `SubmittedByUserId`.

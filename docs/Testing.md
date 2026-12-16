@@ -1,7 +1,7 @@
 # ERP Knowledge Base — Testing and Verification
 
-**Baseline:** Milestone 11, 15 December 2026  
-**Execution status:** Manual development tests reported complete by the developer; not independently executed or certified CI results.
+**Baseline:** Milestone 12, 16 December 2026  
+**Execution status:** Earlier manual development checks and Milestone 12 dictionary/normalization checks are developer-reported. Comprehensive search verification is deferred; no independent execution or CI certification is claimed.
 
 ## 1. Strategy and environment
 
@@ -291,3 +291,57 @@ During Step 11.5, all four accounts returned 401 while capturing the baseline. A
 Record future runs with date, Git commit, environment, test ID, fixture IDs, expected/actual result and sanitized evidence. A test is passed only when its prerequisites and assertions succeed; empty output is valid only for an explicitly zero-row assertion. Keep failures and regression fixes traceable through Git or issue records.
 
 Milestones 10 and 11 completion is developer-reported. Milestone 10 controller was subsequently observed on remote main; Milestone 11 local controller and post-commit build remain to be independently verified. No automated suite or CI coverage percentage is claimed. Before shared deployment, add repeatable integration tests on SQL Server (not just an in-memory provider), multi-manager and deactivated-manager tests, fault-injection rollback tests, notification concurrency under sustained load, attachment authorization/malware controls, search/localization checks, backup/restore rehearsal and end-to-end desktop tests. Notification read/list/count testing was completed manually in Milestone 11. Do not mark future features verified until implemented and tested.
+
+## 9. Milestone 12 — Bilingual search and filtering
+
+### Implementation and verification status
+
+Steps 12.1–12.9 are reported implementation-complete by the developer. The dictionary migration, seeding (108 concepts, 518 terms), idempotency, bilingual coverage, duplicate checks and normalization development checks were reported successful. The developer confirmed the normalization integration step and successful builds after search implementation corrections. Raw execution evidence is not bundled here. Step 12.5 onward comprehensive functional testing and the 12.10 security/integration suite are deferred until desktop UI development; do not record these as passed. Compilation is not proof of SQL translation, runtime behavior or performance.
+
+### Deferred verification matrix
+
+All scenarios below are pending unless independently rerun and recorded. Use disposable fixtures with known fields, publication states and ownership; verify IDs, not just result counts. Exercise the HTTP API independently of the desktop UI.
+
+| ID | Scenario | Expected outcome |
+|---|---|---|
+| SEARCH-01 | English query against English and Arabic fixtures | Both known equivalent forms match |
+| SEARCH-02 | Arabic query against Arabic and English fixtures | Both known equivalent forms match |
+| SEARCH-03 | Mixed-language query; groups in different fields | Every distinct group matches; missing group excludes case |
+| SEARCH-04 | Known multi-word terminology | Longest known phrase recognized |
+| SEARCH-05 | Alef, diacritics, tatweel, whitespace and capitalization | C#, SQL and stored dictionary normalization agree for supported inputs |
+| SEARCH-06 | Unknown Arabic word and unknown technical identifier | Literal matching preserved |
+| SEARCH-07 | Percent, underscore, brackets and apostrophe | Literal matching; no wildcard or injection behavior |
+| SEARCH-08 | Repeated words and identical bilingual concept groups | Merge groups; preserve original weights |
+| SEARCH-09 | Inactive term or concept | Exclude from expansion; literal search still possible |
+| SEARCH-10 | Module filter, including nonexistent positive ID | Matching current modules only; empty result for nonexistent ID |
+| SEARCH-11 | Version filter | Normalized exact match; nonmatching versions excluded |
+| SEARCH-12 | Combined filters and search | All conditions enforced |
+| SEARCH-13 | Ranking fixtures with controlled matching fields | Approved base scores and multipliers applied |
+| SEARCH-14 | Multiple occurrences/equivalents or exact and partial match | Highest weighted match per field and group only |
+| SEARCH-15 | All sort modes and relevance ties | Deterministic publication/title and ID ordering; effective sort metadata |
+| SEARCH-16 | Pagination across stable fixtures | Correct count, items and page metadata; no overlaps across pages |
+| SEARCH-17 | Null, blank and normalization-empty search | Ordinary browsing; no relevanceScore |
+| SEARCH-18 | No matches or page beyond result range | HTTP 200 and empty items; correct counts |
+| SEARCH-19 | Invalid module, sort, page, pageSize, offset or overlong input | HTTP 400 |
+| SEARCH-20 | Token and expansion boundaries | 500 characters, 20 tokens, 12 terms/group, 60 overall; original preservation and 400 where exceeded |
+| SEARCH-21 | Unique marker in historical published revision only | Not returned in ordinary search |
+| SEARCH-22 | Unique markers in pending and rejected proposals | Not returned to either role in ordinary search |
+| SEARCH-23 | Employee response serialization | No protected author identity fields or file bytes |
+| SEARCH-24 | Active manager search | Authorized author information; same publication restriction |
+| SEARCH-25 | Anonymous or expired token | HTTP 401 |
+| SEARCH-26 | Valid token for deactivated account | Protected search denied (403); verify reactivation with fresh token |
+| SEARCH-27 | EF Core generated SQL and execution | Matching, ranking, ordering and pagination translated and executed in SQL Server |
+| SEARCH-28 | Representative documentation volume and worst permitted expansion | Record latency, CPU, reads, query plans and errors; assess query complexity |
+| SEARCH-29 | Long SQL script and Unicode at end of field | No unintended truncation; literal matching works |
+| SEARCH-30 | Previous API routes and write workflows | Regression checks pass; no publication or notification changes from search |
+
+### Reproduction and release gates
+
+- Seed a disposable development database with the reviewed dictionary script; rerun to confirm no unintended duplicates. Compare all stored normalized terms against the C# and SQL normalizers using ordinal/byte equality. Record actual collation and SQL Server version. Include Unicode and long-text cases; do not assume all Unicode casing rules are identical between platforms.
+- Create published cases with unique Arabic/English markers, known module/version filters, and controlled field contents. Create historical and unpublished revisions with distinct markers; confirm the expected fixtures exist before asserting exclusion. Verify search does not mutate data. Test inactive terminology in an isolated database and restore the prior state.
+- Compute expected relevance independently from the approved field scores and term multipliers. Compare exact decimal scores, ties, and all sort modes; verify the API's effective sorting and omission of relevance during browsing. For expansion limits confirm no original term is silently dropped, and document dictionary alternatives omitted by the cap.
+- Capture generated SQL and execute the real HTTP requests against SQL Server, including large query shapes. Check literal special-character semantics, binary comparisons, parameterization, server-side translation and SQL expression complexity. Investigate errors rather than treating a successful build or an empty result as a pass.
+- Benchmark empty browsing, common terms, mixed phrases, no-match searches, long fields and maximum allowed expansion with representative data volumes. Record execution plans, elapsed time, logical reads and CPU; establish an agreed latency target before claiming performance readiness. Evaluate persisted normalized fields, revised query shapes, caching or indexes only where justified by measurements. Ordinary indexes do not solve arbitrary substring search.
+- Run security, database integration and backend regression tests independently of UI tests before shared deployment. Verify authorization for each account state using fresh credentials and known valid tokens for deactivation checks. Preserve evidence using Section 8's procedure.
+
+Milestone 12.10 remains open. AI search is out of scope until further notice. No automated test coverage, measured performance improvement or production readiness is claimed.

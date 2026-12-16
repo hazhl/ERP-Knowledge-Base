@@ -1,6 +1,7 @@
 using ErpKnowledgeBase.Api.Entities;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using ErpKnowledgeBase.Api.Services.Search;
 
 namespace ErpKnowledgeBase.Api.Data;
 
@@ -26,11 +27,30 @@ public class ApplicationDbContext : IdentityDbContext<User>
     public DbSet<Notification> Notifications => Set<Notification>();
     public DbSet<Attachment> Attachments => Set<Attachment>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<SearchConcept> SearchConcepts => Set<SearchConcept>();
+    public DbSet<SearchTerm> SearchTerms => Set<SearchTerm>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
         // Configure Identity keys and relationships before customizing its User table.
         base.OnModelCreating(builder);
+
+
+        // ---------------------------------------------------------------------
+        // SEARCH FUNCTIONS: server-side Arabic and English normalization.
+        // ---------------------------------------------------------------------
+
+        builder.HasDbFunction(
+            typeof(SearchDatabaseFunctions).GetMethod(
+                nameof(SearchDatabaseFunctions.NormalizeSearchText),
+                new[] { typeof(string) })!)
+
+            .HasName("NormalizeSearchText")
+
+            .HasSchema("dbo")
+
+            .IsNullable(false);
+
 
         // ---------------------------------------------------------------------
         // USERS: Identity-managed credentials, account state, and work email.
@@ -327,8 +347,6 @@ public class ApplicationDbContext : IdentityDbContext<User>
                 .HasFilter("[Status] = 'Pending'");
 
         });
-
-
         // ---------------------------------------------------------------------
         // NOTIFICATIONS: private edit request decisions
         // and manager case update notifications.
@@ -483,5 +501,133 @@ public class ApplicationDbContext : IdentityDbContext<User>
 
             entity.HasIndex(a => a.OccurredAtUtc);
         });
+
+
+        // ---------------------------------------------------------------------
+        // SEARCH CONCEPTS: language-independent ERP terminology.
+        // ---------------------------------------------------------------------
+
+        builder.Entity<SearchConcept>(entity =>
+        {
+            entity.ToTable("SearchConcepts", table =>
+            {
+                table.HasCheckConstraint(
+                    "CK_SearchConcepts_ConceptKey",
+                    "LEN(LTRIM(RTRIM([ConceptKey]))) > 0");
+            });
+
+
+            entity.HasKey(c => c.ConceptId);
+
+
+            entity.Property(c => c.ConceptKey)
+                .HasMaxLength(100)
+                .IsRequired();
+
+
+            entity.Property(c => c.Description)
+                .HasMaxLength(500);
+
+
+            entity.Property(c => c.IsActive)
+                .IsRequired();
+
+
+            entity.Property(c => c.CreatedAtUtc)
+                .IsRequired();
+
+
+            // Prevent duplicate search concepts.
+
+            entity.HasIndex(c => c.ConceptKey)
+                .IsUnique()
+                .HasDatabaseName("UX_SearchConcepts_ConceptKey");
+        });
+
+
+        // ---------------------------------------------------------------------
+        // SEARCH TERMS: multilingual terminology and normalized equivalents.
+        // ---------------------------------------------------------------------
+
+        builder.Entity<SearchTerm>(entity =>
+        {
+            entity.ToTable("SearchTerms", table =>
+            {
+                table.HasCheckConstraint(
+                    "CK_SearchTerms_Term",
+                    "LEN(LTRIM(RTRIM([Term]))) > 0");
+
+                table.HasCheckConstraint(
+                    "CK_SearchTerms_NormalizedTerm",
+                    "LEN(LTRIM(RTRIM([NormalizedTerm]))) > 0");
+
+                table.HasCheckConstraint(
+                    "CK_SearchTerms_LanguageCode",
+                    "[LanguageCode] IN ('ar', 'en')");
+            });
+
+
+            entity.HasKey(t => t.SearchTermId);
+
+
+            entity.Property(t => t.Term)
+                .HasMaxLength(200)
+                .IsUnicode(true)
+                .IsRequired();
+
+
+            entity.Property(t => t.NormalizedTerm)
+                .HasMaxLength(200)
+                .IsUnicode(true)
+                .IsRequired();
+
+
+            entity.Property(t => t.LanguageCode)
+                .HasMaxLength(10)
+                .IsUnicode(false)
+                .IsRequired();
+
+
+            entity.Property(t => t.IsSynonym)
+                .IsRequired();
+
+
+            entity.Property(t => t.IsActive)
+                .IsRequired();
+
+
+            entity.Property(t => t.CreatedAtUtc)
+                .IsRequired();
+
+
+            // Each search term belongs to one concept.
+
+            entity.HasOne(t => t.Concept)
+                .WithMany(c => c.Terms)
+                .HasForeignKey(t => t.ConceptId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+
+            // Prevent duplicate normalized terms within
+            // the same concept and language.
+
+            entity.HasIndex(t => new
+            {
+                t.ConceptId,
+                t.LanguageCode,
+                t.NormalizedTerm
+            })
+            .IsUnique()
+            .HasDatabaseName("UX_SearchTerms_Concept_Language_Term");
+
+
+            // Supports efficient terminology lookup
+            // during bilingual query expansion.
+
+            entity.HasIndex(t => t.NormalizedTerm)
+                .HasDatabaseName("IX_SearchTerms_NormalizedTerm");
+        });
+
+
     }
 }
