@@ -16,4 +16,6 @@ public class UpdateCaseRequestDto : CreateCaseRequestDto
     /// </summary>
     [Range(1, int.MaxValue)]
     public int BaseRevisionId { get; set; }
+    public List<int>? RetainedAttachmentIds { get; set; }
+
 }

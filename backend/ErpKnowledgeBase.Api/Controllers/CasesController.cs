@@ -11,15 +11,19 @@ using ErpKnowledgeBase.Api.Enums;
 using ErpKnowledgeBase.Api.DTOs.EditRequests;
 using ErpKnowledgeBase.Api.Services.Search;
 using ErpKnowledgeBase.Api.Services.Search.Models;
+using System.Text.Json;
+using ErpKnowledgeBase.Api.DTOs.Attachments;
+using ErpKnowledgeBase.Api.Services.Attachments;
+using ErpKnowledgeBase.Api.Services.Attachments.Models;
 
 namespace ErpKnowledgeBase.Api.Controllers;
 
 [ApiController]
 [Route("api/cases")]
 [Authorize(Policy = "ActiveStaffRole")]
+
 public class CasesController : ControllerBase
 {
-
     private readonly ApplicationDbContext _dbContext;
 
     private readonly UserManager<User> _userManager;
@@ -30,12 +34,16 @@ public class CasesController : ControllerBase
     private readonly CaseSearchService
         _caseSearchService;
 
+    private readonly AttachmentValidationService
+        _attachmentValidationService;
+
 
     public CasesController(
         ApplicationDbContext dbContext,
         UserManager<User> userManager,
         SearchQueryExpansionService searchQueryExpansionService,
-        CaseSearchService caseSearchService)
+        CaseSearchService caseSearchService,
+        AttachmentValidationService attachmentValidationService)
     {
         _dbContext = dbContext;
 
@@ -46,7 +54,11 @@ public class CasesController : ControllerBase
 
         _caseSearchService =
             caseSearchService;
+
+        _attachmentValidationService =
+            attachmentValidationService;
     }
+
 
 
     // =====================================================
@@ -54,11 +66,100 @@ public class CasesController : ControllerBase
     // =====================================================
 
     /// <summary>
-    /// Creates a new case and publishes its first revision.
+    /// Creates a new case without uploaded attachments.
     /// </summary>
     [HttpPost]
-    public async Task<IActionResult> CreateCase(
+    [Consumes("application/json")]
+    public Task<IActionResult> CreateCase(
         [FromBody] CreateCaseRequestDto request)
+    {
+        return CreateCaseInternalAsync(
+            request,
+            Array.Empty<ValidatedAttachment>());
+    }
+
+    /// <summary>
+    /// Creates a new case together with uploaded attachments.
+    /// </summary>
+    [HttpPost]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(AttachmentRules.MaxRequestSizeBytes)]
+    [RequestFormLimits(
+        MultipartBodyLengthLimit =
+            AttachmentRules.MaxRequestSizeBytes)]
+    public async Task<IActionResult> CreateCaseWithAttachments(
+        [FromForm] MultipartCaseRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        CreateCaseRequestDto? documentation;
+
+        try
+        {
+            documentation =
+                JsonSerializer.Deserialize<CreateCaseRequestDto>(
+                    request.Documentation,
+                    new JsonSerializerOptions(
+                        JsonSerializerDefaults.Web));
+        }
+        catch (JsonException)
+        {
+            return BadRequest(new
+            {
+                Message = "Invalid documentation JSON."
+            });
+        }
+
+
+        if (documentation == null)
+        {
+            return BadRequest(new
+            {
+                Message = "Documentation is required."
+            });
+        }
+
+
+        // Validate the deserialized documentation
+        // using the existing case DTO validation rules.
+
+        if (!TryValidateModel(
+            documentation,
+            nameof(request.Documentation)))
+        {
+            return ValidationProblem(ModelState);
+        }
+
+
+        List<ValidatedAttachment> attachments;
+
+        try
+        {
+            attachments =
+                await _attachmentValidationService.ValidateAsync(
+                    request.Files,
+                    cancellationToken);
+        }
+        catch (AttachmentValidationException exception)
+        {
+            return BadRequest(new
+            {
+                Code = "INVALID_ATTACHMENT",
+                Message = exception.Message
+            });
+        }
+
+
+        // Use the same case creation transaction
+        // as the ordinary JSON endpoint.
+
+        return await CreateCaseInternalAsync(
+            documentation,
+            attachments);
+    }
+
+    private async Task<IActionResult> CreateCaseInternalAsync(
+        CreateCaseRequestDto request,
+        IReadOnlyCollection<ValidatedAttachment> attachments)
     {
         // 1. Identify the authenticated user.
 
@@ -205,6 +306,21 @@ public class CasesController : ControllerBase
                     });
             }
 
+            // 8.1. Add validated attachments to the revision.
+            foreach (var attachment in attachments)
+            {
+                revision.Attachments.Add(new Attachment
+                {
+                    DisplayFileName = attachment.DisplayFileName,
+                    ContentType = attachment.ContentType,
+                    FileContent = attachment.FileContent,
+                    SizeBytes = attachment.SizeBytes,
+                    Checksum = attachment.Checksum,
+                    UploadedByUserId = userId,
+                    UploadedAtUtc = now
+                });
+            }
+
             _dbContext.CaseRevisions.Add(revision);
 
             await _dbContext.SaveChangesAsync();
@@ -229,7 +345,8 @@ public class CasesController : ControllerBase
 
                 Metadata =
                     $"Published initial revision " +
-                    $"{revision.RevisionId}, version 1."
+                    $"{revision.RevisionId}, version 1. " +
+                    $"Attachments: {attachments.Count}."
             });
 
             await _dbContext.SaveChangesAsync();
@@ -256,6 +373,8 @@ public class CasesController : ControllerBase
                     revision.PublishedAtUtc,
 
                     IsOwner = true,
+
+                    AttachmentCount = attachments.Count,
 
                     Message = "Case created and published successfully."
                 });
@@ -835,9 +954,60 @@ public class CasesController : ControllerBase
     /// Previous revisions remain unchanged.
     /// </summary>
     [HttpPut("{id:int}")]
-    public async Task<IActionResult> UpdateCase(
+    [Consumes("application/json")]
+    public Task<IActionResult> UpdateCase(
         int id,
         [FromBody] UpdateCaseRequestDto request)
+    {
+        return UpdateCaseInternalAsync(
+            id, request, Array.Empty<ValidatedAttachment>());
+    }
+
+    [HttpPut("{id:int}")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(AttachmentRules.MaxRequestSizeBytes)]
+    [RequestFormLimits(MultipartBodyLengthLimit = AttachmentRules.MaxRequestSizeBytes)]
+    public async Task<IActionResult> UpdateCaseWithAttachments(
+        int id,
+        [FromForm] MultipartCaseRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        UpdateCaseRequestDto? documentation;
+        try
+        {
+            documentation = JsonSerializer.Deserialize<UpdateCaseRequestDto>(
+                request.Documentation,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        }
+        catch (JsonException)
+        {
+            return BadRequest(new { Message = "Invalid documentation JSON." });
+        }
+
+        if (documentation == null)
+            return BadRequest(new { Message = "Documentation is required." });
+
+        if (!TryValidateModel(documentation, nameof(request.Documentation)))
+            return ValidationProblem(ModelState);
+
+        List<ValidatedAttachment> attachments;
+        try
+        {
+            attachments = await _attachmentValidationService.ValidateAsync(
+                request.Files, cancellationToken);
+        }
+        catch (AttachmentValidationException exception)
+        {
+            return BadRequest(new { Code = "INVALID_ATTACHMENT", Message = exception.Message });
+        }
+
+        return await UpdateCaseInternalAsync(id, documentation, attachments);
+    }
+
+    private async Task<IActionResult> UpdateCaseInternalAsync(
+        int id,
+        UpdateCaseRequestDto request,
+        IReadOnlyCollection<ValidatedAttachment> attachments)
     {
         // 1. Validate the case ID.
 
@@ -1011,6 +1181,56 @@ public class CasesController : ControllerBase
                 }
             }
 
+            // Validate the final attachment selection against the current base revision.
+            var selectedIds = request.RetainedAttachmentIds;
+            if (selectedIds != null &&
+                (selectedIds.Count > AttachmentRules.MaxAttachmentsPerRevision ||
+                 selectedIds.Any(x => x <= 0) ||
+                 selectedIds.Distinct().Count() != selectedIds.Count))
+            {
+                return BadRequest(new
+                {
+                    Code = "INVALID_ATTACHMENT_SELECTION",
+                    Message = "Retained attachment IDs must be unique, positive and within the attachment limit."
+                });
+            }
+
+            var retainedQuery = _dbContext.Attachments.AsNoTracking()
+                .Where(x => x.RevisionId == currentRevision.RevisionId);
+
+            if (selectedIds != null)
+            {
+                retainedQuery = selectedIds.Count == 0
+                    ? retainedQuery.Where(x => false)
+                    : retainedQuery.Where(x => selectedIds.Contains(x.AttachmentId));
+            }
+
+            var retained = await retainedQuery
+                .Select(x => new { x.AttachmentId, x.SizeBytes })
+                .Take(AttachmentRules.MaxAttachmentsPerRevision + 1)
+                .ToListAsync();
+
+            if (selectedIds != null && retained.Count != selectedIds.Count)
+            {
+                return BadRequest(new
+                {
+                    Code = "INVALID_ATTACHMENT_SELECTION",
+                    Message = "Every retained attachment must belong to the current base revision."
+                });
+            }
+
+            var attachmentCount = retained.Count + attachments.Count;
+            if (attachmentCount > AttachmentRules.MaxAttachmentsPerRevision ||
+                retained.Any(x => x.SizeBytes <= 0 || x.SizeBytes > AttachmentRules.MaxFileSizeBytes) ||
+                retained.Sum(x => x.SizeBytes) + attachments.Sum(x => x.SizeBytes) > AttachmentRules.MaxTotalSizeBytes)
+            {
+                return BadRequest(new
+                {
+                    Code = "INVALID_ATTACHMENT",
+                    Message = "The final revision exceeds the permitted attachment count or size limits."
+                });
+            }
+
             var now = DateTime.UtcNow;
 
             var nextVersionNumber =
@@ -1091,16 +1311,32 @@ public class CasesController : ControllerBase
                     });
             }
 
+            // Add newly uploaded files to the new revision only.
+            foreach (var attachment in attachments)
+            {
+                newRevision.Attachments.Add(new Attachment
+                {
+                    DisplayFileName = attachment.DisplayFileName,
+                    ContentType = attachment.ContentType,
+                    FileContent = attachment.FileContent,
+                    SizeBytes = attachment.SizeBytes,
+                    Checksum = attachment.Checksum,
+                    UploadedByUserId = userId,
+                    UploadedAtUtc = now
+                });
+            }
+
             // 12. Insert the new revision.
 
             _dbContext.CaseRevisions.Add(newRevision);
 
             await _dbContext.SaveChangesAsync();
 
-            // 13. Preserve attachments from the previous revision.
-            // Copy directly inside SQL Server.
-
-            await _dbContext.Database.ExecuteSqlInterpolatedAsync(
+            // 13. Copy only retained files inside SQL Server.
+            // IDs were validated against the current base revision above.
+            foreach (var retainedAttachment in retained)
+            {
+                await _dbContext.Database.ExecuteSqlInterpolatedAsync(
                 $@"
             INSERT INTO Attachments
             (
@@ -1123,8 +1359,10 @@ public class CasesController : ControllerBase
                 UploadedAtUtc,
                 Checksum
             FROM Attachments
-            WHERE RevisionId = {currentRevision.RevisionId};
+            WHERE RevisionId = {currentRevision.RevisionId}
+              AND AttachmentId = {retainedAttachment.AttachmentId};
             ");
+            }
 
             // 14. Update the current published revision.
             // EF Core checks the original RowVersion.
@@ -1153,7 +1391,8 @@ public class CasesController : ControllerBase
                 Metadata =
                     $"Previous revision: {currentRevision.RevisionId}; " +
                     $"New revision: {newRevision.RevisionId}; " +
-                    $"Published version: {nextVersionNumber}."
+                    $"Published version: {nextVersionNumber}; " +
+                    $"Attachments: {attachmentCount} (retained: {retained.Count}, new: {attachments.Count})."
             });
 
             // Notify the original author when a manager
@@ -1199,6 +1438,8 @@ public class CasesController : ControllerBase
                 newRevision.PublishedAtUtc,
 
                 IsOwner = isOwner,
+
+                AttachmentCount = attachmentCount,
 
                 Message = "Case updated and new revision published successfully."
             });
@@ -1645,9 +1886,68 @@ public class CasesController : ControllerBase
     /// </summary>
     [HttpPost("{id:int}/edit-requests")]
     [Authorize(Roles = "Employee")]
-    public async Task<IActionResult> CreateEditRequest(
+    [Consumes("application/json")]
+    public Task<IActionResult> CreateEditRequest(
         int id,
         [FromBody] CreateEditRequestDto request)
+    {
+        return CreateEditRequestInternalAsync(
+            id, request, Array.Empty<ValidatedAttachment>());
+    }
+
+    [HttpPost("{id:int}/edit-requests")]
+    [Authorize(Roles = "Employee")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(AttachmentRules.MaxRequestSizeBytes)]
+    [RequestFormLimits(MultipartBodyLengthLimit = AttachmentRules.MaxRequestSizeBytes)]
+    public async Task<IActionResult> CreateEditRequestWithAttachments(
+        int id,
+        [FromForm] MultipartCaseRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        if (User.IsInRole("Manager"))
+            return StatusCode(StatusCodes.Status403Forbidden,
+                new { Message = "Managers must use direct editing when permitted." });
+
+        if (id <= 0)
+            return BadRequest(new { Message = "Invalid case ID." });
+
+        CreateEditRequestDto? documentation;
+        try
+        {
+            documentation = JsonSerializer.Deserialize<CreateEditRequestDto>(
+                request.Documentation,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        }
+        catch (JsonException)
+        {
+            return BadRequest(new { Message = "Invalid documentation JSON." });
+        }
+
+        if (documentation == null)
+            return BadRequest(new { Message = "Documentation is required." });
+
+        if (!TryValidateModel(documentation, nameof(request.Documentation)))
+            return ValidationProblem(ModelState);
+
+        List<ValidatedAttachment> attachments;
+        try
+        {
+            attachments = await _attachmentValidationService.ValidateAsync(
+                request.Files, cancellationToken);
+        }
+        catch (AttachmentValidationException exception)
+        {
+            return BadRequest(new { Code = "INVALID_ATTACHMENT", Message = exception.Message });
+        }
+
+        return await CreateEditRequestInternalAsync(id, documentation, attachments);
+    }
+
+    private async Task<IActionResult> CreateEditRequestInternalAsync(
+        int id,
+        CreateEditRequestDto request,
+        IReadOnlyCollection<ValidatedAttachment> attachments)
     {
         // 1. Validate the case ID.
 
@@ -1826,6 +2126,56 @@ public class CasesController : ControllerBase
                 });
             }
 
+            // Validate the final attachment selection against the current base revision.
+            var selectedIds = request.RetainedAttachmentIds;
+            if (selectedIds != null &&
+                (selectedIds.Count > AttachmentRules.MaxAttachmentsPerRevision ||
+                 selectedIds.Any(x => x <= 0) ||
+                 selectedIds.Distinct().Count() != selectedIds.Count))
+            {
+                return BadRequest(new
+                {
+                    Code = "INVALID_ATTACHMENT_SELECTION",
+                    Message = "Retained attachment IDs must be unique, positive and within the attachment limit."
+                });
+            }
+
+            var retainedQuery = _dbContext.Attachments.AsNoTracking()
+                .Where(x => x.RevisionId == currentRevision.RevisionId);
+
+            if (selectedIds != null)
+            {
+                retainedQuery = selectedIds.Count == 0
+                    ? retainedQuery.Where(x => false)
+                    : retainedQuery.Where(x => selectedIds.Contains(x.AttachmentId));
+            }
+
+            var retained = await retainedQuery
+                .Select(x => new { x.AttachmentId, x.SizeBytes })
+                .Take(AttachmentRules.MaxAttachmentsPerRevision + 1)
+                .ToListAsync();
+
+            if (selectedIds != null && retained.Count != selectedIds.Count)
+            {
+                return BadRequest(new
+                {
+                    Code = "INVALID_ATTACHMENT_SELECTION",
+                    Message = "Every retained attachment must belong to the current base revision."
+                });
+            }
+
+            var attachmentCount = retained.Count + attachments.Count;
+            if (attachmentCount > AttachmentRules.MaxAttachmentsPerRevision ||
+                retained.Any(x => x.SizeBytes <= 0 || x.SizeBytes > AttachmentRules.MaxFileSizeBytes) ||
+                retained.Sum(x => x.SizeBytes) + attachments.Sum(x => x.SizeBytes) > AttachmentRules.MaxTotalSizeBytes)
+            {
+                return BadRequest(new
+                {
+                    Code = "INVALID_ATTACHMENT",
+                    Message = "The final revision exceeds the permitted attachment count or size limits."
+                });
+            }
+
             var now = DateTime.UtcNow;
             // 10. Create the unpublished proposed revision.
 
@@ -1908,6 +2258,21 @@ public class CasesController : ControllerBase
             }
 
 
+            // Add newly uploaded files to the proposed revision only.
+            foreach (var attachment in attachments)
+            {
+                proposedRevision.Attachments.Add(new Attachment
+                {
+                    DisplayFileName = attachment.DisplayFileName,
+                    ContentType = attachment.ContentType,
+                    FileContent = attachment.FileContent,
+                    SizeBytes = attachment.SizeBytes,
+                    Checksum = attachment.Checksum,
+                    UploadedByUserId = userId,
+                    UploadedAtUtc = now
+                });
+            }
+
             // 13. Insert the proposed revision.
 
             _dbContext.CaseRevisions.Add(proposedRevision);
@@ -1915,9 +2280,11 @@ public class CasesController : ControllerBase
             await _dbContext.SaveChangesAsync();
 
 
-            // 14. Preserve attachments from the base revision.
-
-            await _dbContext.Database.ExecuteSqlInterpolatedAsync(
+            // 14. Copy only retained files inside SQL Server.
+            // IDs were validated against the current base revision above.
+            foreach (var retainedAttachment in retained)
+            {
+                await _dbContext.Database.ExecuteSqlInterpolatedAsync(
                 $@"
             INSERT INTO Attachments
             (
@@ -1940,9 +2307,10 @@ public class CasesController : ControllerBase
                 UploadedAtUtc,
                 Checksum
             FROM Attachments
-            WHERE RevisionId = {currentRevision.RevisionId};
+            WHERE RevisionId = {currentRevision.RevisionId}
+              AND AttachmentId = {retainedAttachment.AttachmentId};
             ");
-
+            }
 
             // 15. Create the pending edit request.
 
@@ -1995,7 +2363,8 @@ public class CasesController : ControllerBase
                 Metadata =
                     $"Case: {existingCase.CaseId}; " +
                     $"Base revision: {currentRevision.RevisionId}; " +
-                    $"Proposed revision: {proposedRevision.RevisionId}."
+                    $"Proposed revision: {proposedRevision.RevisionId}; " +
+                    $"Attachments: {attachmentCount} (retained: {retained.Count}, new: {attachments.Count})."
             });
 
             await _dbContext.SaveChangesAsync();

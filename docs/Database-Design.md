@@ -252,7 +252,7 @@ Rejection records the feedback, notifies the requester, preserves the proposed r
 
 SQL Server stores the file bytes and metadata together in each attachment row. When a new revision carries forward an existing attachment, the API copies its bytes and metadata into a new row linked to the new revision. The earlier revision keeps its own attachment row. SQL Server backups include both the file bytes and metadata.
 
-Case and search responses return attachment metadata. When an employee opens a case, the app automatically fetches authorized image attachments for inline display. The API checks access to the associated revision before serving each file.
+Case details and revision snapshots return attachment metadata; search/list responses do not return file bytes. When an employee opens a case, the app automatically fetches authorized image attachments for inline display. The API checks access to the associated revision before serving each file.
 
 ### Author anonymity
 
@@ -296,3 +296,11 @@ Audit registrations, account decisions, deactivations, case publications, edit p
 - SQL Server error 1205 indicates a deadlock victim whose transaction has been rolled back by SQL Server. The API inspects nested SQL exceptions and returns HTTP 409. For duplicate key/unique constraint errors 2601 and 2627, the API explicitly rolls back the transaction and returns HTTP 409. No partial revision, copied attachment, edit request, or successful submission audit may survive a failed transaction. Identity value gaps after rollback are valid and do not indicate orphan records.
 - Concurrent submissions must commit at most one pending request and its proposed revision per case, without modifying the published pointer. A successful proposal has exactly one `EditRequestSubmitted` audit event with the requester as actor; carried-forward attachment bytes and metadata must match the base snapshot. No schema migration is required for the Milestone 9 detail endpoint or deadlock-handling fix.
 - Developer-reported Milestone 9 verification is complete. Manager decision transactions, actual approval/rejection publication behavior and notification creation remain upcoming. Database constraints and manual integration tests do not substitute for future automated regression tests.
+
+## Milestone 13 - Attachment management (2026-12-16)
+
+No attachment schema migration is required. Reuse `Attachments` with the existing revision and uploader foreign keys, revision index and VARBINARY(MAX) file storage. New uploads store server-derived MIME type, sanitized display filename, actual byte length, authenticated uploader, UTC upload time and a 64-character hexadecimal SHA-256 checksum (fits existing nullable 128-character column). No staging entity or table is introduced. Existing retained files preserve their metadata, original uploader/time and checksum, including legacy null checksums.
+
+Create the revision and new attachment rows in the existing serializable submission transaction. For updates/proposals, validate retained IDs against the current base revision and enforce final count and combined size before writes. Copy only selected existing attachment rows inside SQL Server using parameterized statements, preserving bytes and metadata but assigning new attachment IDs and the new revision ID. Omitted/null retention means all base files; an empty array means none. Previous snapshots remain immutable. A failed submission rolls back new revisions, attachments, pointer changes and applicable workflow/audit/notification records. Proposal approval publishes its existing revision and attachments without another copy; rejection leaves its snapshot private.
+
+Limits are enforced by the application, not additional database check constraints. Verify byte counts and hashes in SQL Server during integration tests. Monitor database/log/backup growth and rehearse restoration with attachments.

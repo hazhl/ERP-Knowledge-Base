@@ -1,7 +1,7 @@
 # ERP Knowledge Base — API Design
 
-**Baseline:** Milestone 12, 16 December 2026  
-**Status:** Development API; Milestone 12 search implementation reported complete locally. Comprehensive search runtime, security and performance verification is deferred.
+**Baseline:** Milestone 13, 16 December 2026  
+**Status:** Development API; search and attachment implementation/build developer-reported. Comprehensive runtime and security verification deferred.
 
 ## 1. Purpose and conventions
 
@@ -34,13 +34,13 @@ Case list, personal requests, manager pending queue and notifications accept `pa
 | POST | `/api/manager/users/{id}/deactivate` | Manager | 200 | Deactivate employee |
 | POST | `/api/manager/users/{id}/reactivate` | Manager | 200 | Reactivate approved employee |
 | GET | `/api/modules` | Staff | 200 | Active ERP modules |
-| POST | `/api/cases` | Staff | 201 | Create and publish case |
+| POST | `/api/cases` | Staff | 201 | Create and publish case; JSON or multipart |
 | GET | `/api/cases` | Staff | 200 | Browse and search current published cases; filter, rank, sort and paginate |
 | GET | `/api/cases/{id}` | Staff | 200 | Current published documentation |
-| PUT | `/api/cases/{id}` | Staff, resource rules | 200 | Direct edit and publish |
+| PUT | `/api/cases/{id}` | Staff, resource rules | 200 | Direct edit and publish; JSON or multipart |
 | GET | `/api/cases/{id}/revisions` | Staff | 200 | Published revision history |
 | GET | `/api/cases/{id}/revisions/{revisionId}` | Staff | 200 | Published revision details |
-| POST | `/api/cases/{id}/edit-requests` | Employee, non-owner | 201 | Submit unpublished proposal |
+| POST | `/api/cases/{id}/edit-requests` | Employee, non-owner | 201 | Submit unpublished proposal; JSON or multipart |
 | GET | `/api/edit-requests/my` | Employee | 200 | Personal request history |
 | GET | `/api/edit-requests/{id}` | Employee, requester only | 200 | Personal request details |
 | GET | `/api/manager/edit-requests/pending` | Manager | 200 | Review queue |
@@ -51,6 +51,8 @@ Case list, personal requests, manager pending queue and notifications accept `pa
 | GET | `/api/notifications/unread-count` | Staff, recipient only | 200 | Total unread count |
 | PATCH | `/api/notifications/{id}/read` | Staff, recipient only | 200 | Mark one notification read |
 | PATCH | `/api/notifications/read-all` | Staff, recipient only | 200 | Mark all personal notifications read |
+| GET | `/api/attachments/{id}/download` | Staff, revision access | 200 | Download file |
+| GET | `/api/attachments/{id}/preview` | Staff, revision access | 200 | Preview approved image |
 
 ## 3. Authentication and account management
 
@@ -260,4 +262,21 @@ A failed write must not be assumed successful. Reload before retrying; never bli
 
 ## 9. Scope and remaining work
 
-Personal notification list/count/read endpoints are implemented through Milestone 11. Milestone 12 search/filtering and ranking implementation is reported complete locally; comprehensive runtime, authorization, SQL translation and performance tests (12.10) remain pending. Attachment upload/download, manager audit querying and final security validation remain upcoming. PDF export is subject to scope approval. AI search remains excluded until further notice. Verify the committed Milestone 12 code and generated OpenAPI after the push; this document does not certify runtime behavior.
+Personal notification list/count/read endpoints are implemented through Milestone 11. Milestone 12 search/filtering and ranking implementation is reported complete locally; comprehensive runtime, authorization, SQL translation and performance tests (12.10) remain pending. Attachment submission and retrieval implementation is complete locally; attachment runtime/security verification, manager audit querying and final security validation remain pending. PDF export is subject to scope approval. AI search remains excluded until further notice. Verify the committed Milestone 13 code and generated OpenAPI after the push; this document does not certify runtime behavior.
+
+## Milestone 13 - Attachment management (2026-12-16)
+
+### Submission contract
+
+`POST /api/cases`, `PUT /api/cases/{id}` and `POST /api/cases/{id}/edit-requests` accept `application/json` (no new files) or `multipart/form-data`. Multipart form fields: `documentation` (JSON string representing the existing request DTO) and `files` (zero or more repeated file parts). The client lets its HTTP library generate the boundary. Both content types share business rules and transaction logic. Existing role, ownership, pending-proposal and base-revision checks remain applicable.
+
+For update/proposal requests, `retainedAttachmentIds` is optional: omitted/null retains all base attachments, `[]` retains none, and an array of distinct positive IDs retains precisely those base files. IDs from other revisions are invalid. Final limits: 10 attachments, 10 MiB each and 50 MiB combined. Multipart request limit: 60 MiB including documentation and framing; verify hosting/form limits. New files use server-derived MIME type, basic content validation and SHA-256. Invalid uploads or selection return HTTP 400 (`INVALID_ATTACHMENT` or `INVALID_ATTACHMENT_SELECTION` where applicable); malformed documentation also returns 400. Oversized requests may be rejected by hosting infrastructure before controller execution. Create and update responses include `attachmentCount`; proposal response remains unchanged. No standalone upload or delete route.
+
+### Retrieval contract
+
+- `GET /api/attachments/{id}/download`: authorized file bytes, `application/octet-stream`, attachment content disposition with display filename.
+- `GET /api/attachments/{id}/preview`: authorized PNG, JPEG or WebP bytes with matching server-assigned image MIME type and inline content disposition.
+
+Both require active staff and revision-level access. Current/historical published files are available to all active staff. Pending/rejected proposals are requester/manager only. Return 404 for missing or inaccessible files, 400 for nonpositive IDs, 401/403 for authentication/policy failure, 415 for unsupported inline formats, and 500 for detected stored size inconsistency. Responses use `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`. The client fetches bytes using bearer authorization (not query-string tokens) and revokes temporary preview object URLs when no longer needed. Existing metadata DTOs contain no bytes or uploader ID. No additional metadata endpoint is required.
+
+OpenAPI must represent both request media types for each shared method/path. Verify generator support for content-type-specific actions; consolidate request-body descriptions or adjust API explorer configuration if duplicate operation conflicts occur. Checksum is generated on upload but not revalidated during retrieval. Basic signature checks are not malware scanning.

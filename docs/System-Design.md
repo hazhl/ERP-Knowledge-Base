@@ -173,7 +173,7 @@ The client supports Arabic and English labels and right-to-left layout where app
 
 All attachment access passes through authorized API operations. Files and their metadata are associated with specific revisions and stored in SQL Server. Historical attachments remain available according to revision access rules. Authorized users may retrieve proposal attachments through permitted review workflows; ordinary published-case endpoints do not expose unpublished content.
 
-Case responses contain metadata, not file bytes. The client retrieves the binary content separately when displaying or downloading a permitted attachment. Uploads require type, size and content validation, safe filenames and company-approved scanning controls where applicable. File size limits and allowlists must be finalized before pilot deployment.
+Case responses contain metadata, not file bytes. The client retrieves the binary content separately when displaying or downloading a permitted attachment. Uploads require type, size and content validation, safe filenames and company-approved scanning controls where applicable. File limits and allowlists are defined in Requirements; malware scanning and deployment validation remain release gates.
 
 ## 4. Data architecture and consistency
 
@@ -286,7 +286,7 @@ AI-generated solutions, direct ERP integrations, mobile support, offline editing
 
 The backend baseline through Milestone 9 includes account approval and access checks, case creation and published history, direct editing, employee proposal submission and private request retrieval. The developer reported completion of the Milestone 9 manual tests, including concurrency, authorization and database integrity checks. These results have not been independently reproduced here.
 
-Manager review and personal notification endpoints through Milestone 11 have developer-reported manual verification. Milestone 12 bilingual search is in implementation: dictionary entities and EF Core mappings have been created, with migration, seeding, normalization, query expansion, search integration and validation pending. Full attachment operations, audit retrieval, desktop implementation and deployment validation remain upcoming. PDF export requires separate scope approval; AI search is postponed until further notice.
+Manager review and notifications through Milestone 11 have developer-reported manual verification. Milestones 12 and 13 implementation and compilation are developer-reported; comprehensive search and attachment verification remains deferred. Manager audit retrieval, desktop implementation and deployment validation remain upcoming. PDF export requires separate scope approval; AI search remains postponed.
 
 Architecture acceptance requires verification of server-enforced permissions and anonymity, immutable history, atomic writes, conflict handling, attachment authorization, bilingual presentation and backup/restore. Detailed test procedures and bug history should be maintained separately; this section is not a substitute for test evidence.
 
@@ -300,3 +300,9 @@ Architecture acceptance requires verification of server-enforced permissions and
 - [ASP.NET Core Identity API authentication](https://learn.microsoft.com/en-us/aspnet/core/security/authentication/identity-api-authorization)
 - [EF Core migrations](https://learn.microsoft.com/en-us/ef/core/managing-schemas/migrations/applying)
 - [SQL Server database restore](https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/restore-a-database-to-a-new-location-sql-server)
+
+## Milestone 13 - Attachment management (2026-12-16)
+
+The desktop client keeps selected local files until the user submits a case, direct edit or proposal. The API accepts multipart documentation and files in one request; existing JSON submissions remain supported for requests without new files. The server validates documentation and file content before transactional persistence. Each revision owns its attachment snapshot; retaining a file copies its bytes and metadata into a new revision-specific row. The existing SQL Server storage model is sufficient. Temporary upload staging, background cleanup and separate file storage are excluded from this MVP.
+
+Binary data is fetched only on authorized preview or download requests, separate from metadata. Published files are accessible to active staff; private proposal files are restricted to the requester and managers. Images are previewed through authenticated requests; other formats are forced downloads. The design avoids putting bearer credentials in URLs. Size limits and basic format validation reduce risk but do not replace malware scanning, resource monitoring and security verification. Repeated attachment snapshots increase database and backup size; monitor actual growth before introducing deduplication.

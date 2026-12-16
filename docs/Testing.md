@@ -1,7 +1,7 @@
 # ERP Knowledge Base — Testing and Verification
 
-**Baseline:** Milestone 12, 16 December 2026  
-**Execution status:** Earlier manual development checks and Milestone 12 dictionary/normalization checks are developer-reported. Comprehensive search verification is deferred; no independent execution or CI certification is claimed.
+**Baseline:** Milestone 13, 16 December 2026  
+**Execution status:** Earlier manual checks are developer-reported; Milestone 12 comprehensive search and Milestone 13 attachment runtime/security verification are deferred. No CI certification is claimed.
 
 ## 1. Strategy and environment
 
@@ -345,3 +345,45 @@ All scenarios below are pending unless independently rerun and recorded. Use dis
 - Run security, database integration and backend regression tests independently of UI tests before shared deployment. Verify authorization for each account state using fresh credentials and known valid tokens for deactivation checks. Preserve evidence using Section 8's procedure.
 
 Milestone 12.10 remains open. AI search is out of scope until further notice. No automated test coverage, measured performance improvement or production readiness is claimed.
+
+## Milestone 13 - Attachment management (2026-12-16)
+
+Implementation through 13.8 and successful local builds were reported by the developer. Step 13.9 is source/design review and documentation, not executed integration testing. Step 13.10 is deferred. Test with disposable data and fresh credentials; exercise real SQL Server and actual multipart HTTP requests.
+
+| ID | Scenario | Expected outcome |
+|---|---|---|
+| ATT-01 | JSON create/edit/proposal | Existing workflows remain compatible |
+| ATT-02 | Multipart create with allowed files | 201; metadata and bytes correct |
+| ATT-03 | Multipart update with retained and new files | 200; new immutable snapshot |
+| ATT-04 | Multipart proposal with retained and new files | 201; current revision unchanged |
+| ATT-05 | Omitted/null retention | All base files retained |
+| ATT-06 | Empty retained list | No base files copied |
+| ATT-07 | Duplicate/nonpositive/foreign retained ID | 400; no writes |
+| ATT-08 | Empty file or unsupported extension | 400 |
+| ATT-09 | Mismatched signature, spoofed MIME or invalid UTF-8 | Reject invalid content; do not trust client MIME |
+| ATT-10 | Office macro/oversized archive structures | Reject detected prohibited structures |
+| ATT-11 | File size at/over 10 MiB | Boundary accepted/rejected appropriately |
+| ATT-12 | Total at/over 50 MiB | Include retained and new bytes; enforce boundary |
+| ATT-13 | Attachment count at/over 10 | Enforce combined count |
+| ATT-14 | Oversized HTTP body and form values | Safe rejection; verify hosting limits |
+| ATT-15 | Malformed JSON or missing required fields | 400; same validation as JSON submission |
+| ATT-16 | Unsafe filename and header injection | Reject/sanitize safely |
+| ATT-17 | Published current and historical downloads | Active staff receive correct bytes |
+| ATT-18 | Image preview | Correct MIME and inline headers |
+| ATT-19 | Non-image preview | 415 for authorized file |
+| ATT-20 | Pending proposal access | Requester/manager only; others 404 |
+| ATT-21 | Rejected proposal access | Requester/manager only; others 404 |
+| ATT-22 | Approval | Proposed files become published; no extra copy |
+| ATT-23 | Anonymous/inactive user | 401/403 with valid test prerequisites |
+| ATT-24 | Missing or inaccessible ID | Indistinguishable 404 |
+| ATT-25 | File bytes and checksum | SQL DATALENGTH and HASHBYTES match source |
+| ATT-26 | Metadata anonymity | No uploader identity or bytes |
+| ATT-27 | Failed or concurrent submission | No partial revision/files/audit; existing conflicts preserved |
+| ATT-28 | Download and cache headers | Forced downloads; no-store and nosniff |
+| ATT-29 | OpenAPI generation | Each shared operation supports both media types |
+| ATT-30 | Concurrent large uploads and downloads | Measure memory, temporary buffering, DB/log growth |
+| ATT-31 | Malware scanning and malformed files | Company-approved security controls verified before deployment |
+| ATT-32 | Backup/restore | File bytes and revision relationships preserved |
+| ATT-33 | Regression | Search, review, notification and history behavior preserved |
+
+Basic signatures do not establish safe or fully valid files. Verify image decoding limits, Office package handling, download filename safety, malicious content controls and sensitive content guidance. Check actual stored byte length and SHA-256; copied legacy files can have null checksums. Verify rollback with actual failure injection and no orphan rows. Run backend security and database tests independently of the desktop UI before shared deployment. Record results and evidence using Section 8. No test pass, performance target or release readiness is claimed for this matrix.

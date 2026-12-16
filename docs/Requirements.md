@@ -169,3 +169,11 @@ SQL queries and scripts must be displayed as code, separate from their explanato
 - A successful submission returns HTTP 201 and a Location header pointing to the newly created private request. An authenticated employee receives the same 404 response for a nonexistent request or one belonging to another employee. Managers use separate review endpoints.
 - Expected concurrent submission or uniqueness conflicts return HTTP 409 rather than an unhandled HTTP 500. A failed submission must not publish documentation, leave an orphaned revision, or record a successful audit event. The UI should support reloading the case and displaying the relevant conflict message.
 - Milestone 9 manual integration tests were reported complete by the developer. Manager approval, rejection, decision notifications and testing actual approved/rejected records remain upcoming; this does not mark those features implemented.
+
+## Milestone 13 - Attachment management (2026-12-16)
+
+Attachments are optional. Users may add files at case creation, direct editing or edit-request submission. Maximum 10 files per revision, 10 MiB per file and 50 MiB combined (including retained files). Supported extensions: PNG, JPG, JPEG, WebP, PDF, TXT, SQL, DOCX and XLSX. TXT/SQL uploads use valid UTF-8 text; SQL files are never executed by the application. Empty and disallowed files are rejected.
+
+Editing may retain all, retain selected, or remove all previous attachments from the new revision, and add new files. Previous published revisions and their attachments remain unchanged. Approval publishes the proposed snapshot; rejection keeps the current published snapshot unchanged. No standalone upload, deletion of published files, server-side draft storage or resumable upload is in MVP scope.
+
+Active staff may access published attachments, including history. Unpublished pending and rejected proposal files are accessible only to the requester and active managers. Other staff, including the case owner, cannot access these private files. Images support inline preview; other formats are downloads. Attachment metadata excludes uploader identities and binary data. Staff must avoid identifying or sensitive content in file names and file contents. Malware scanning and comprehensive authorization verification are mandatory before shared deployment.
